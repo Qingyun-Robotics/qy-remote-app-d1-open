@@ -1,0 +1,71 @@
+import 'package:flutter/material.dart';
+import 'src/control.dart';
+import 'src/home.dart';
+import 'src/robot.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final robot = RobotSdk();
+  // 演示版也加载 AAR，通过本地版本查询确认 JNI 和 ABI 可用性。
+  try {
+    if (await robot.version() != '1.0.0') throw const RobotException('版本不兼容');
+  } catch (_) {
+    runApp(
+      const MaterialApp(
+        home: Scaffold(
+          body: SafeArea(
+            child: Center(child: Text('机器人 SDK 初始化失败，请核对 AAR 版本和设备架构。')),
+          ),
+        ),
+      ),
+    );
+    return;
+  }
+  runApp(PartnerApp(robot: robot));
+}
+
+class PartnerApp extends StatelessWidget {
+  const PartnerApp({super.key, required this.robot});
+  final RobotSdk robot;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'D1 机器人',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: const Color(0xff09121e),
+      colorScheme:
+          ColorScheme.fromSeed(
+            seedColor: const Color(0xff357bff),
+            brightness: Brightness.dark,
+          ).copyWith(
+            primary: const Color(0xff548fff),
+            onPrimary: Colors.white,
+            surface: const Color(0xff111e2e),
+          ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          foregroundColor: Colors.white,
+          backgroundColor: const Color(0xff357bff),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      ),
+    ),
+    home: PartnerHome(robot: robot),
+    onGenerateRoute: (settings) {
+      if (settings.name != '/control' || settings.arguments is! RobotDevice)
+        return null;
+      return MaterialPageRoute<void>(
+        settings: settings,
+        builder: (_) => ControlPage(
+          robot: robot,
+          device: settings.arguments! as RobotDevice,
+        ),
+      );
+    },
+  );
+}
