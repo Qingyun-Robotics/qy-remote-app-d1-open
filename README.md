@@ -1,19 +1,18 @@
 # D1 机器狗遥控 App · Android
 
-使用 Flutter 开发的 D1 机器狗遥控示例。你可以修改登录、设备列表、多路监看和横竖屏遥控界面。默认使用离线演示数据，无需账号或实机即可体验。
+默认使用「擎云遥控」Android 原版界面。登录、横向设备卡片、多路监看和全屏双摇杆控制均提供可修改的 Flutter 源码。首次运行进入离线演示，无需账号或实机。
 
 **[界面源码与文档采用 MIT 许可证](LICENSE)**。设备通信、鉴权、实时控制和音视频由[闭源 Android SDK 1.0.0](android/app/libs/README.md) 提供，仓库包含 AAR 二进制文件。真实服务和设备访问需要单独授权。
 
 ## 界面预览
 
-以下截图来自 Android 模拟器的离线演示，画面为模拟数据。
+以下是 Android 模拟器上的离线演示，视频区域为模拟画面。
 
-<p>
-  <img src="docs/screenshots/devices.png" width="224" alt="设备列表与在线状态">
-  <img src="docs/screenshots/monitor.png" width="224" alt="多路视频监看">
-</p>
-
-<img src="docs/screenshots/control.png" width="660" alt="横屏控制界面与急停入口">
+| 登录 | 设备列表 |
+| --- | --- |
+| [![擎云遥控登录](docs/screenshots/login.png)](docs/screenshots/login.png) | [![设备卡片与在线状态](docs/screenshots/devices.png)](docs/screenshots/devices.png) |
+| **多路监看** | **全屏遥控** |
+| [![四路只读监看](docs/screenshots/monitor.png)](docs/screenshots/monitor.png) | [![双摇杆与急停入口](docs/screenshots/control.png)](docs/screenshots/control.png) |
 
 ## 跑通演示
 
@@ -31,19 +30,22 @@ flutter test
 flutter run
 ```
 
-如有多个设备，先执行 `flutter devices`，再用 `flutter run -d 设备ID`。启动时会校验 SDK 二进制版本。点击「体验演示」，打开「监看」，选择巡检一号并确认接管。按住方向、松开、点击急停，再退出。演示模式使用三台模拟设备和示意画面，音视频、账号和动作均不会连接真实服务。
+如有多个设备，先执行 `flutter devices`，再用 `flutter run -d 设备ID`。启动时会校验 SDK 二进制版本。点击「体验演示」，打开「监看」，选择巡检一号并确认接管。拖动左摇杆移动，用右摇杆转向。松开两侧后点击「急停」，再点「结束」返回监看。演示模式使用三台模拟设备和示意画面，音视频、账号和动作均不会连接真实服务。
 
 ## 改界面
 
 | 想修改的内容 | 文件与入口 |
 | --- | --- |
-| 主题、入口、控制页路由 | `lib/main.dart` 的 `PartnerApp` |
-| 登录页、账号和密码输入 | `lib/src/home.dart` 的 `_SignIn` |
-| 搜索、列表和设备卡片 | `lib/src/home.dart` 的 `_Station`、`_DeviceCard` |
-| 监看布局、翻页、暂停 | `lib/src/home.dart` 的 `_MonitorGrid` |
-| 横竖屏、方向键、对讲、灯光、播报和急停 | `lib/src/control.dart` 的 `ControlPage` |
-| 公共接口和模拟数据 | `lib/src/robot.dart` 的 `RobotSdk`、`RobotVideo` |
+| 主题、横屏设置、界面选择、控制页路由 | [lib/main.dart](lib/main.dart) |
+| 登录、账号密码和品牌背景 | [login_view.dart](lib/src/official/login_view.dart)、[app_background.dart](lib/src/official/app_background.dart) |
+| 登录状态、设备卡片、搜索和拖动排序 | [official_home.dart](lib/src/official/official_home.dart)、[functions_view.dart](lib/src/official/functions_view.dart) |
+| 1、4、9、12 路监看、翻页和暂停 | [monitor_wall.dart](lib/src/official/monitor_wall.dart) |
+| 全屏遥控、对讲、灯光、音量和喊话 | [remote_view.dart](lib/src/official/remote_view.dart)、[摇杆和按钮组件](lib/src/official/control/) |
+| 输入、断流、退出和急停处理 | [control.dart](lib/src/control.dart) 的 `ControlPage` |
+| 公共接口和模拟数据 | [robot.dart](lib/src/robot.dart) 的 `RobotSdk`、`RobotVideo` |
 | Android 标题、图标 | `android/app/src/main/AndroidManifest.xml` 和 `res/drawable/ic_d1.xml` |
+
+原版界面是默认入口。需要参考早期精简示例和方向键时，运行 `flutter run --dart-define=QY_COMPACT_UI=true`。精简示例的登录、设备和监看页面在 [home.dart](lib/src/home.dart)。两套界面共用同一份 SDK，切换样式后需重新运行应用。
 
 先阅读 [二次开发指南](docs/二次开发.md)，其中包含接入示例、接口表、失焦处理、故障排查和联调清单。第三方组件说明见 [依赖与许可](docs/第三方组件.md)。
 

@@ -1,11 +1,21 @@
 // 可替换的控制界面。只通过公开 SDK 发起操作，画面与控制由同一会话管理。
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'robot.dart';
+import 'official/control/full_screen_cross_lines.dart';
+import 'official/control/joystick.dart';
+import 'official/control/robot_action_sheet.dart';
+import 'official/control/robot_bottom_bar.dart';
+import 'official/control/robot_control_button.dart';
+import 'official/control/robot_gain_slider.dart';
+import 'official/control/robot_status_label.dart';
+
+part 'official/remote_view.dart';
 
 const _blue = Color(0xff357bff);
 const _mint = Color(0xff39dcb6);
@@ -29,7 +39,13 @@ const _directions = <_Direction>[
 enum _Pane { pad, tools, broadcast }
 
 class ControlPage extends StatefulWidget {
-  const ControlPage({super.key, required this.robot, required this.device});
+  const ControlPage({
+    super.key,
+    required this.robot,
+    required this.device,
+    this.compact = false,
+  });
+  final bool compact;
   final RobotSdk robot;
   final RobotDevice device;
 
@@ -47,6 +63,22 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   Map<String, dynamic> _status = {};
   int? _pointer;
   _Direction? _motion;
+  // 全屏界面允许每侧一个触点。两侧共用一次运动会话和一个续发计时器。
+  final _hands = <int, int>{};
+  final _positions = [Offset.zero, Offset.zero];
+  Future<void> Function()? _sampleNow;
+  _OverlayPanel? _overlay;
+  bool _stay = false, _hd = false;
+  final _lights = <String>{};
+  double _micGain = 2, _speakerGain = 4;
+  final _phrases = [
+    '请让一让，机器人正在通过',
+    '前方施工，请绕行',
+    '您已进入监控区域，请注意安全',
+    '请配合现场检查，谢谢',
+    '请保持安全距离',
+    '现场情况正常',
+  ];
   int _revision = 0;
   bool _active = true, _focused = true, _visible = true;
   bool _leaving = false, _working = false, _polling = false;
@@ -128,6 +160,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
         const Duration(milliseconds: 800),
       );
     } catch (e) {
+      if (_exitIfExpired(e)) return;
       next = {'error': _error(e)};
     } finally {
       _polling = false;
@@ -143,6 +176,13 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     }
   }
 
+  // SDK 标记登录失效后，先释放当前会话。上级页面刷新设备时会返回登录页。
+  bool _exitIfExpired(Object error) {
+    if (error is! RobotException || !error.expired) return false;
+    if (mounted && !_leaving) unawaited(_leave());
+    return true;
+  }
+
   String _error(Object error) =>
       error is RobotException ? error.toString() : '请求未完成，请检查连接';
 
@@ -151,9 +191,61 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       setState(() => _notice = message);
   }
 
-  // 仅一个手指持有输入。调用未返回时不排队，不在停顿后补发旧动作。
+  _Direction get _combined {
+    double axis(double v) => v.abs() < 0.05 ? 0 : v * 0.4;
+    return (
+      '摇杆控制中',
+      Icons.gamepad_outlined,
+      [
+        axis(_positions[0].dx),
+        axis(_positions[0].dy),
+        axis(_positions[1].dx),
+        0,
+      ],
+    );
+  }
+
+  void _stickChange(int side, int id, Offset value, bool start) {
+    if (!_movable || _overlay != null || _pane != _Pane.pad) return;
+    if (start) {
+      if (_hands.containsKey(side) || (_hands.isEmpty && !_idle)) return;
+      _hands[side] = id;
+    } else if (_hands[side] != id) {
+      // 不承接失焦、断流或急停之前的旧手指。
+      return;
+    }
+    _positions[side] = side == 0 ? value : Offset(value.dx, 0);
+    if (start && _hands.length == 1) {
+      _hold(id, _combined);
+      if (_pointer == null) {
+        _hands.clear();
+        _positions[side] = Offset.zero;
+      }
+    } else {
+      final wasZero = _motion!.$3.every((v) => v == 0);
+      setState(() => _motion = _combined);
+      if (start || wasZero != _motion!.$3.every((v) => v == 0)) {
+        unawaited(_sampleNow?.call());
+      }
+    }
+  }
+
+  void _stickEnd(int side, int id, bool cancelled) {
+    if (_hands[side] != id) return;
+    if (cancelled || _hands.length == 1) {
+      unawaited(_release());
+      return;
+    }
+    _hands.remove(side);
+    _positions[side] = Offset.zero;
+    setState(() => _motion = _combined);
+    unawaited(_sampleNow?.call());
+  }
+
+  // 每次取最新轴值。调用未返回时不排队，不在停顿后补发旧动作。
   void _hold(int pointer, _Direction? motion) {
-    if (_pane != _Pane.pad || !_idle || !_ready || !_video) return;
+    if (_overlay != null || _pane != _Pane.pad || !_idle || !_ready || !_video)
+      return;
     if (motion != null && !_movable) return;
     setState(() {
       _notice = null;
@@ -168,6 +260,8 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       ..reset()
       ..start();
     var sending = false;
+    var zero = true;
+    var braking = false;
     Future<void> sample() async {
       if (_pointer != pointer) return;
       if (_pane != _Pane.pad ||
@@ -176,21 +270,41 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
         await _release();
         return;
       }
-      if (sending) return;
+      final axes = _motion!.$3;
+      final idle = axes.every((x) => x == 0);
+      // 回中或松开最后一个偏移的摇杆时，停止请求不能被尚未返回的运动请求挡住。
+      if (braking || (sending && !idle)) return;
       _inputAge.reset();
-      sending = true;
+      if (idle && zero) return;
+      zero = idle;
+      if (idle) {
+        braking = true;
+      } else {
+        sending = true;
+      }
       try {
-        await widget.robot.move(motion.$3);
+        if (idle) {
+          await widget.robot.stop();
+        } else {
+          await widget.robot.move(axes);
+        }
       } catch (e) {
+        if (_exitIfExpired(e)) return;
         if (_pointer == pointer) {
+          if (idle) _lock ??= '停止未确认，请现场检查并退出';
           await _release();
           _message(_error(e));
         }
       } finally {
-        sending = false;
+        if (idle) {
+          braking = false;
+        } else {
+          sending = false;
+        }
       }
     }
 
+    _sampleNow = sample;
     _repeat = Timer.periodic(
       const Duration(milliseconds: 100),
       (_) => sample(),
@@ -209,6 +323,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
         setState(() => _speaking = true);
       }
     } catch (e) {
+      if (_exitIfExpired(e)) return;
       if (_pointer == pointer) await _release();
       _message(_error(e));
     } finally {
@@ -223,6 +338,9 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     _repeat?.cancel();
     _pointer = null;
     _motion = null;
+    _sampleNow = null;
+    _hands.clear();
+    _positions[0] = _positions[1] = Offset.zero;
     _speaking = false;
     if (_stopping != null) return _stopping!;
     if (!brake && !moving && !talking) return Future.value();
@@ -236,6 +354,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
               if (brake) _message('已发送停止请求');
             })
             .catchError((Object error) {
+              if (_exitIfExpired(error)) return;
               _lock ??= '停止未确认，请现场检查并退出';
             })
             .whenComplete(() {
@@ -246,7 +365,11 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
 
   Future<void> _emergency() async {
     if (_leaving) return;
-    setState(() => _lock = '正在请求急停，控制已锁定');
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _overlay = null;
+      _lock = '正在请求急停，控制已锁定';
+    });
     unawaited(_release());
     try {
       await widget.robot.emergency();
@@ -254,6 +377,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
         setState(() => _lock = '已请求急停，请确认现场并退出');
       }
     } catch (e) {
+      if (_exitIfExpired(e)) return;
       if (mounted) setState(() => _lock = '急停未确认，请现场停机');
     }
   }
@@ -294,6 +418,37 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void _openOverlay(_OverlayPanel? next) {
+    if (next != null && (!_idle || !_ready || !_video)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _notice = null;
+      _overlay = next;
+    });
+  }
+
+  void _changePhrase(String value, {bool remove = false}) {
+    final text = value.trim();
+    if (text.isEmpty || text.length > 100) return;
+    setState(() {
+      _phrases.remove(text);
+      if (!remove) {
+        _phrases.insert(0, text);
+        _text.clear();
+      }
+    });
+  }
+
+  void _gain(bool mic, double v) {
+    setState(() {
+      if (mic) {
+        _micGain = v;
+      } else {
+        _speakerGain = v;
+      }
+    });
+  }
+
   void _show(_Pane pane) {
     // 同一帧内可能有第二个手指触发按钮，不能在按住方向键时移除它。
     if (!_idle || !_foreground || _lock != null) return;
@@ -315,11 +470,17 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     try {
       await widget.robot.action(name, value);
       if (!mounted) return;
+      if (_lock != null || _leaving) return;
       if (name == 'speak') _text.clear();
+      if (name == 'stay' || name == 'move') _stay = name == 'stay';
+      for (final lamp in ['near', 'far', 'warn']) {
+        if (name == '${lamp}On') _lights.add(lamp);
+        if (name == '${lamp}Off') _lights.remove(lamp);
+      }
       _pane = _Pane.pad;
       _message('已发送$label请求');
     } catch (e) {
-      _message(_error(e));
+      if (!_exitIfExpired(e)) _message(_error(e));
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -333,14 +494,15 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     });
     _revision++;
     try {
-      await widget.robot.stop();
+      await _release(brake: true);
       if (!_foreground || _lock != null) return;
       await widget.robot.camera(camera);
+      _hd = camera == 'hd';
       if (!mounted) return;
       _pane = _Pane.pad;
       _notice = null;
     } catch (e) {
-      _message(_error(e));
+      if (!_exitIfExpired(e)) _message(_error(e));
     } finally {
       _revision++;
       _statusAge.stop();
@@ -361,50 +523,57 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       return _motion?.$1 ?? (_speaking ? '对讲中，松开结束' : '正在开启麦克风');
     if (_notice != null) return _notice!;
     if (!_movable) return '运动通道未就绪';
-    return '按住方向键操作，松开停止';
+    return widget.compact ? '按住方向键操作，松开停止' : '';
   }
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
     canPop: false,
     onPopInvokedWithResult: (didPop, _) {
-      if (!didPop) unawaited(_leave());
+      if (didPop) return;
+      if (_overlay != null) {
+        _openOverlay(null);
+      } else {
+        unawaited(_leave());
+      }
     },
-    child: Scaffold(
-      backgroundColor: _background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            _header(),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final wide =
-                      box.maxWidth >= 480 && box.maxWidth > box.maxHeight;
-                  return Flex(
-                    direction: wide ? Axis.horizontal : Axis.vertical,
-                    children: [
-                      Expanded(
-                        flex: wide ? 6 : 4,
-                        child: ColoredBox(
-                          color: Colors.black,
-                          child: RobotVideo(
-                            robot: widget.robot,
-                            sn: widget.device.sn,
-                            control: true,
-                          ),
-                        ),
-                      ),
-                      Expanded(flex: wide ? 5 : 6, child: _panelBody()),
-                    ],
-                  );
-                },
+    child: !widget.compact
+        ? _officialView()
+        : Scaffold(
+            backgroundColor: _background,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  _header(),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        final wide =
+                            box.maxWidth >= 480 && box.maxWidth > box.maxHeight;
+                        return Flex(
+                          direction: wide ? Axis.horizontal : Axis.vertical,
+                          children: [
+                            Expanded(
+                              flex: wide ? 6 : 4,
+                              child: ColoredBox(
+                                color: Colors.black,
+                                child: RobotVideo(
+                                  robot: widget.robot,
+                                  sn: widget.device.sn,
+                                  control: true,
+                                ),
+                              ),
+                            ),
+                            Expanded(flex: wide ? 5 : 6, child: _panelBody()),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
-    ),
+          ),
   );
 
   Widget _header() => SizedBox(

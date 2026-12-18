@@ -1,10 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'src/control.dart';
+import 'src/official/official_home.dart';
 import 'src/home.dart';
 import 'src/robot.dart';
 
+const compactUi = bool.fromEnvironment('QY_COMPACT_UI');
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!compactUi) {
+    await SystemChrome.setPreferredOrientations([
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
   final robot = RobotSdk();
   // 演示版也加载 AAR，通过本地版本查询确认 JNI 和 ABI 可用性。
   try {
@@ -25,12 +36,13 @@ Future<void> main() async {
 }
 
 class PartnerApp extends StatelessWidget {
-  const PartnerApp({super.key, required this.robot});
+  const PartnerApp({super.key, required this.robot, this.compact = compactUi});
+  final bool compact;
   final RobotSdk robot;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'D1 机器人',
+    title: '擎云遥控 D1',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       useMaterial3: true,
@@ -55,13 +67,14 @@ class PartnerApp extends StatelessWidget {
         ),
       ),
     ),
-    home: PartnerHome(robot: robot),
+    home: compact ? PartnerHome(robot: robot) : OfficialHome(robot: robot),
     onGenerateRoute: (settings) {
       if (settings.name != '/control' || settings.arguments is! RobotDevice)
         return null;
       return MaterialPageRoute<void>(
         settings: settings,
         builder: (_) => ControlPage(
+          compact: compact,
           robot: robot,
           device: settings.arguments! as RobotDevice,
         ),
