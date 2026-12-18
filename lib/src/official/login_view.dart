@@ -3,16 +3,14 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../robot.dart';
-import 'app_background.dart';
+import 'patrol_dog_render.dart';
 
-const _background = Color(0xff050608);
-const _surface = Color(0xff101720);
-const _field = Color(0xff080d13);
-const _border = Color(0xff344153);
-const _primary = Color(0xff3981fc);
-const _signal = Color(0xff00d8a1);
-const _text = Color(0xfff5f8fc);
-const _muted = Color(0xff94a3b8);
+const _background = Color(0xfff4f6f3);
+const _field = Colors.white;
+const _border = Color(0xffb9c9c6);
+const _primary = Color(0xff245c59);
+const _text = Color(0xff152d33);
+const _muted = Color(0xff4f6666);
 
 class LoginView extends StatefulWidget {
   const LoginView({super.key, required this.robot, required this.onSignedIn});
@@ -79,24 +77,119 @@ class _LoginViewState extends State<LoginView> {
   Widget build(BuildContext context) {
     // 使用完整窗口尺寸，防止软键盘弹起后切换布局导致输入框丢失焦点。
     final windowSize = MediaQuery.sizeOf(context);
+    // Scaffold 会消费底部键盘高度，在构建它之前读取键盘状态。
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final tablet = windowSize.width >= 900 && windowSize.height >= 500;
+    final landscape =
+        windowSize.width >= 620 && windowSize.width > windowSize.height;
+    final split = tablet || landscape;
+    final compact = landscape && !tablet;
+    final form = _buildForm(compact: compact);
+    final formPane = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: tablet ? 40 : 20,
+        vertical: compact ? 10 : 22,
+      ),
+      child: Align(
+        alignment: Alignment.center,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 408),
+          child: form,
+        ),
+      ),
+    );
     return Scaffold(
       backgroundColor: _background,
-      body: AppBackground(
-        showGlow: true,
-        child: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, _) {
-              final width = windowSize.width;
-              final height = windowSize.height;
-              final isTablet = width >= 900 && height >= 500;
-              final isLandscapePhone =
-                  !isTablet && width >= 620 && width > height;
-              final form = _buildForm(compact: isLandscapePhone);
-              if (isTablet) return _TabletLayout(form: form);
-              if (isLandscapePhone) return _LandscapePhoneLayout(form: form);
-              return _PortraitPhoneLayout(form: form);
-            },
-          ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, viewport) {
+            const brand = Row(
+              children: [
+                Icon(Icons.control_camera_rounded, color: _primary, size: 23),
+                SizedBox(width: 9),
+                Text(
+                  '擎云遥控',
+                  style: TextStyle(
+                    color: _text,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            );
+            final hero = ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: const PatrolDogRender(),
+            );
+            final formScroll = _KeyboardAwareViewport(
+              maxWidth: split ? 560 : 500,
+              padding: EdgeInsets.zero,
+              child: formPane,
+            );
+            return Column(
+              key: Key(
+                tablet
+                    ? 'login-layout-tablet'
+                    : landscape
+                    ? 'login-layout-landscape'
+                    : 'login-layout-mobile',
+              ),
+              children: [
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: tablet ? 36 : 20,
+                    vertical: compact || keyboardVisible ? 6 : 14,
+                  ),
+                  child: brand,
+                ),
+                Expanded(
+                  child: split
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: 54,
+                              child: Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  tablet ? 20 : 10,
+                                  0,
+                                  0,
+                                  tablet ? 20 : 10,
+                                ),
+                                child: hero,
+                              ),
+                            ),
+                            Expanded(flex: 46, child: formScroll),
+                          ],
+                        )
+                      : _KeyboardAwareViewport(
+                          maxWidth: 500,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Visibility(
+                                visible: !keyboardVisible,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                  ),
+                                  child: SizedBox(
+                                    height: (viewport.maxHeight * .33)
+                                        .clamp(125.0, 300.0)
+                                        .toDouble(),
+                                    child: hero,
+                                  ),
+                                ),
+                              ),
+                              formPane,
+                            ],
+                          ),
+                        ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -108,35 +201,11 @@ class _LoginViewState extends State<LoginView> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: const BoxDecoration(
-                color: _signal,
-                shape: BoxShape.circle,
-                boxShadow: [BoxShadow(color: _signal, blurRadius: 7)],
-              ),
-            ),
-            const SizedBox(width: 8),
-            const Text(
-              'CLOUDROOM ID',
-              style: TextStyle(
-                color: _muted,
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.5,
-              ),
-            ),
-          ],
-        ),
-        SizedBox(height: compact ? 8 : 13),
         Text(
           demo ? '离线演示' : '账号登录',
           style: TextStyle(
             color: _text,
-            fontSize: compact ? 22 : 27,
+            fontSize: compact ? 25 : 34,
             fontWeight: FontWeight.w800,
           ),
         ),
@@ -148,15 +217,15 @@ class _LoginViewState extends State<LoginView> {
             margin: const EdgeInsets.only(bottom: 12),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: const Color(0xff351719),
+              color: const Color(0xfffbe9e8),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xff743236)),
+              border: Border.all(color: const Color(0xffe5bcb9)),
             ),
             child: Row(
               children: [
                 const Icon(
                   Icons.error_outline_rounded,
-                  color: Color(0xffff8a8f),
+                  color: Color(0xff993e3c),
                   size: 17,
                 ),
                 const SizedBox(width: 8),
@@ -164,7 +233,7 @@ class _LoginViewState extends State<LoginView> {
                   child: Text(
                     _error!,
                     style: const TextStyle(
-                      color: Color(0xffffb2b5),
+                      color: Color(0xff80302f),
                       fontSize: 13,
                     ),
                   ),
@@ -255,7 +324,7 @@ class _LoginViewState extends State<LoginView> {
               disabledBackgroundColor: _primary.withValues(alpha: 0.4),
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(26),
               ),
             ),
             child: Row(
@@ -338,31 +407,8 @@ class _DemoField extends StatelessWidget {
   }
 }
 
-class _TabletLayout extends StatelessWidget {
-  const _TabletLayout({required this.form});
-
-  final Widget form;
-
-  @override
-  Widget build(BuildContext context) {
-    return _KeyboardAwareViewport(
-      key: const Key('login-layout-tablet'),
-      padding: const EdgeInsets.symmetric(horizontal: 56, vertical: 40),
-      maxWidth: 1100,
-      child: Row(
-        children: [
-          const Expanded(child: _BrandStory(expanded: true)),
-          const SizedBox(width: 68),
-          SizedBox(width: 420, child: _LoginPanel(form: form, padding: 34)),
-        ],
-      ),
-    );
-  }
-}
-
 class _KeyboardAwareViewport extends StatelessWidget {
   const _KeyboardAwareViewport({
-    super.key,
     required this.padding,
     required this.maxWidth,
     required this.child,
@@ -382,298 +428,18 @@ class _KeyboardAwareViewport extends StatelessWidget {
         );
         return SingleChildScrollView(
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          physics: const ClampingScrollPhysics(),
           padding: padding,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: minContentHeight,
-                maxWidth: maxWidth,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minContentHeight),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: child,
               ),
-              child: Center(child: child),
             ),
           ),
         );
       },
-    );
-  }
-}
-
-class _LandscapePhoneLayout extends StatelessWidget {
-  const _LandscapePhoneLayout({required this.form});
-
-  final Widget form;
-
-  @override
-  Widget build(BuildContext context) {
-    return _KeyboardAwareViewport(
-      key: const Key('login-layout-landscape'),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      maxWidth: 820,
-      child: DecoratedBox(
-        decoration: _panelDecoration(radius: 18),
-        child: IntrinsicHeight(
-          child: Row(
-            children: [
-              const SizedBox(
-                width: 248,
-                child: Padding(
-                  padding: EdgeInsets.all(26),
-                  child: _BrandStory(expanded: false),
-                ),
-              ),
-              Container(width: 1, color: Colors.white10),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 22, 28, 24),
-                  child: form,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PortraitPhoneLayout extends StatelessWidget {
-  const _PortraitPhoneLayout({required this.form});
-
-  final Widget form;
-
-  @override
-  Widget build(BuildContext context) {
-    return _KeyboardAwareViewport(
-      key: const Key('login-layout-mobile'),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      maxWidth: 460,
-      child: _LoginPanel(
-        form: form,
-        padding: MediaQuery.sizeOf(context).width < 360 ? 20 : 26,
-        showCompactBrand: true,
-      ),
-    );
-  }
-}
-
-class _LoginPanel extends StatelessWidget {
-  const _LoginPanel({
-    required this.form,
-    required this.padding,
-    this.showCompactBrand = false,
-  });
-
-  final Widget form;
-  final double padding;
-  final bool showCompactBrand;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: _panelDecoration(radius: 18),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (showCompactBrand)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(24, 24, 24, 0),
-              child: _CompactBrandHeader(),
-            ),
-          Padding(padding: EdgeInsets.all(padding), child: form),
-        ],
-      ),
-    );
-  }
-}
-
-BoxDecoration _panelDecoration({required double radius}) {
-  return BoxDecoration(
-    color: _surface.withValues(alpha: 0.94),
-    borderRadius: BorderRadius.circular(radius),
-    border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
-    boxShadow: const [
-      BoxShadow(
-        color: Color(0x66000000),
-        blurRadius: 40,
-        offset: Offset(0, 20),
-      ),
-    ],
-  );
-}
-
-class _BrandStory extends StatelessWidget {
-  const _BrandStory({required this.expanded});
-
-  final bool expanded;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const _ControlMark(),
-        SizedBox(height: expanded ? 30 : 20),
-        Text(
-          expanded ? '连接你的\n机器人' : '擎云遥控',
-          style: TextStyle(
-            color: _text,
-            fontSize: expanded ? 46 : 25,
-            height: expanded ? 1.12 : 1.2,
-            fontWeight: FontWeight.w800,
-            letterSpacing: expanded ? -1.2 : 0,
-          ),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          expanded ? '一个账号管理已分配的设备，进入实时画面并开始远程控制。' : '登录后查看已分配设备',
-          style: TextStyle(
-            color: _muted,
-            fontSize: expanded ? 16 : 13,
-            height: 1.6,
-          ),
-        ),
-        SizedBox(height: expanded ? 34 : 22),
-        const FittedBox(fit: BoxFit.scaleDown, child: _SignalPath()),
-      ],
-    );
-  }
-}
-
-class _CompactBrandHeader extends StatelessWidget {
-  const _CompactBrandHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Row(
-      children: [
-        _ControlMark(size: 44),
-        SizedBox(width: 13),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '擎云遥控',
-                style: TextStyle(
-                  color: _text,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              SizedBox(height: 3),
-              Text('连接并控制你的机器人', style: TextStyle(color: _muted, fontSize: 12)),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _ControlMark extends StatelessWidget {
-  const _ControlMark({this.size = 58});
-
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              color: _primary.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(size * 0.28),
-              border: Border.all(color: _primary.withValues(alpha: 0.7)),
-            ),
-          ),
-          Icon(Icons.control_camera_rounded, color: _text, size: size * 0.48),
-          Positioned(
-            right: size * 0.08,
-            top: size * 0.08,
-            child: Container(
-              width: size * 0.16,
-              height: size * 0.16,
-              decoration: const BoxDecoration(
-                color: _signal,
-                shape: BoxShape.circle,
-                boxShadow: [BoxShadow(color: _signal, blurRadius: 8)],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SignalPath extends StatelessWidget {
-  const _SignalPath();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _SignalNode(icon: Icons.person_outline_rounded, label: '账号'),
-        _SignalLink(),
-        _SignalNode(icon: Icons.smart_toy_outlined, label: '设备'),
-        _SignalLink(),
-        _SignalNode(icon: Icons.gamepad_outlined, label: '控制'),
-      ],
-    );
-  }
-}
-
-class _SignalNode extends StatelessWidget {
-  const _SignalNode({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.055),
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white12),
-          ),
-          child: Icon(icon, size: 17, color: _text),
-        ),
-        const SizedBox(height: 6),
-        Text(label, style: const TextStyle(color: _muted, fontSize: 10)),
-      ],
-    );
-  }
-}
-
-class _SignalLink extends StatelessWidget {
-  const _SignalLink();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 28,
-      height: 1,
-      margin: const EdgeInsets.only(left: 6, right: 6, bottom: 16),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Color(0x333981fc), _primary, Color(0x3300d8a1)],
-        ),
-      ),
     );
   }
 }

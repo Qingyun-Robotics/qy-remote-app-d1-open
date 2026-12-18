@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'src/control.dart';
+import 'src/official/control/control_workspace.dart';
 import 'src/official/official_home.dart';
 import 'src/home.dart';
 import 'src/robot.dart';
@@ -10,10 +11,6 @@ const compactUi = bool.fromEnvironment('QY_COMPACT_UI');
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (!compactUi) {
-    await SystemChrome.setPreferredOrientations([
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
   final robot = RobotSdk();
@@ -44,29 +41,45 @@ class PartnerApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: '擎云遥控 D1',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: const Color(0xff09121e),
-      colorScheme:
-          ColorScheme.fromSeed(
-            seedColor: const Color(0xff357bff),
+    theme: compact
+        ? ThemeData(
+            useMaterial3: true,
             brightness: Brightness.dark,
-          ).copyWith(
-            primary: const Color(0xff548fff),
-            onPrimary: Colors.white,
-            surface: const Color(0xff111e2e),
+            scaffoldBackgroundColor: const Color(0xff09121e),
+            colorScheme:
+                ColorScheme.fromSeed(
+                  seedColor: const Color(0xff357bff),
+                  brightness: Brightness.dark,
+                ).copyWith(
+                  primary: const Color(0xff548fff),
+                  onPrimary: Colors.white,
+                  surface: const Color(0xff111e2e),
+                ),
+            filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                foregroundColor: Colors.white,
+                backgroundColor: const Color(0xff357bff),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          )
+        : ThemeData(
+            useMaterial3: true,
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: ControlWorkspace.accent,
+              primary: ControlWorkspace.accent,
+              surface: ControlWorkspace.surface,
+              onSurface: ControlWorkspace.text,
+            ),
+            scaffoldBackgroundColor: ControlWorkspace.background,
+            textSelectionTheme: const TextSelectionThemeData(
+              cursorColor: ControlWorkspace.accent,
+              selectionColor: Color(0x553f8b82),
+              selectionHandleColor: ControlWorkspace.accent,
+            ),
           ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          foregroundColor: Colors.white,
-          backgroundColor: const Color(0xff357bff),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      ),
-    ),
     home: compact ? PartnerHome(robot: robot) : OfficialHome(robot: robot),
     onGenerateRoute: (settings) {
       if (settings.name != '/control' || settings.arguments is! RobotDevice)

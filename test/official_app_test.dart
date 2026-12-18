@@ -20,12 +20,12 @@ void main() {
     expect(find.byType(MonitorWall), findsOneWidget);
     await t.tap(find.byKey(const Key('monitor-DEMO-D1-01')));
     await t.pumpAndSettle();
-    expect(find.byKey(const Key('stick-转向')), findsNothing);
+    expect(find.byKey(const Key('stick-right')), findsNothing);
     await t.tap(find.text('进入控制'));
     await t.pumpAndSettle();
-    expect(find.byKey(const Key('stick-转向')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('stick-right')).hitTestable(), findsOneWidget);
     expect(find.text('急停'), findsOneWidget);
-    await t.tap(find.text('结束'));
+    await t.tap(find.byTooltip('结束控制'));
     await t.pumpAndSettle();
     expect(find.byType(MonitorWall), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());

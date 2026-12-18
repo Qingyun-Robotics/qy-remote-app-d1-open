@@ -1,27 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../robot.dart';
-
-enum _MonitorLayout {
-  single(1, 1),
-  four(2, 2),
-  nine(3, 3),
-  twelve(4, 3);
-
-  const _MonitorLayout(this.columns, this.rows);
-  final int columns;
-  final int rows;
-  int get capacity => columns * rows;
-
-  static _MonitorLayout forFleet(int devices) {
-    if (devices <= 4) return four;
-    if (devices <= 9) return nine;
-    return twelve;
-  }
-}
 
 /// 只读监看。点击画面后，由上级页面确认并处理进入控制的流程。
 class MonitorWall extends StatefulWidget {
@@ -31,6 +14,8 @@ class MonitorWall extends StatefulWidget {
     required this.devices,
     required this.onOpen,
     required this.onBack,
+    this.onInfo,
+    this.onRefresh,
     this.initiallyPaused = false,
     this.onPaused,
   });
@@ -39,6 +24,8 @@ class MonitorWall extends StatefulWidget {
   final List<RobotDevice> devices;
   final ValueChanged<RobotDevice> onOpen;
   final VoidCallback onBack;
+  final ValueChanged<RobotDevice>? onInfo;
+  final VoidCallback? onRefresh;
   final bool initiallyPaused;
   final ValueChanged<bool>? onPaused;
 
@@ -47,28 +34,46 @@ class MonitorWall extends StatefulWidget {
 }
 
 class _MonitorWallState extends State<MonitorWall> {
-  final _pages = PageController(keepPage: false);
+  PageController _pages = PageController(keepPage: false);
   int _page = 0;
   late bool _paused = widget.initiallyPaused;
   bool _switching = false;
-  _MonitorLayout? _chosenLayout;
-
-  _MonitorLayout get _layout =>
-      _chosenLayout ?? _MonitorLayout.forFleet(widget.devices.length);
-  int get _capacity => _layout.capacity;
-  int get _pageCount => math.max(1, (widget.devices.length / _capacity).ceil());
+  int _columns = 3;
+  int _rows = 3;
+  int get _pageSize => _columns * _rows;
+  int get _pageCount => math.max(1, (widget.devices.length / _pageSize).ceil());
 
   // 单台设备离线时，只释放该设备的画面，其余设备保持订阅。
   List<String> _sources(List<RobotDevice> devices) =>
-      devices.skip(_page * _capacity).take(_capacity).map((d) => d.sn).toList();
+      devices.skip(_page * _pageSize).take(_pageSize).map((d) => d.sn).toList();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final size = MediaQuery.sizeOf(context);
+    final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
+    final columns = size.width < 510 * scale
+        ? 1
+        : size.width < 740 * scale
+        ? 2
+        : 3;
+    final rows = size.height < 360 * scale
+        ? 1
+        : size.height < 515 * scale
+        ? 2
+        : 3;
+    if (columns == _columns && rows == _rows) return;
+    final anchor = _page * _pageSize;
+    _columns = columns;
+    _rows = rows;
+    if (_pages.hasClients) _repage(anchor);
+  }
 
   @override
   void didUpdateWidget(covariant MonitorWall oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldLayout =
-        _chosenLayout ?? _MonitorLayout.forFleet(oldWidget.devices.length);
-    if (oldLayout != _layout || _page >= _pageCount) {
-      _repage(oldLayout.capacity);
+    if (_page >= _pageCount) {
+      _repage(_page * _pageSize);
     } else if (!listEquals(
       _sources(oldWidget.devices),
       _sources(widget.devices),
@@ -77,20 +82,13 @@ class _MonitorWallState extends State<MonitorWall> {
     }
   }
 
-  void _repage(int oldCapacity) {
-    _page = math.min(_page * oldCapacity ~/ _capacity, _pageCount - 1);
+  void _repage(int anchor) {
+    _page = math.min(anchor ~/ _pageSize, _pageCount - 1);
     _switching = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _pages.hasClients) _pages.jumpToPage(_page);
-    });
-  }
-
-  void _selectLayout(_MonitorLayout layout) {
-    final previous = _layout;
-    setState(() {
-      _chosenLayout = layout;
-      if (previous != layout) _repage(previous.capacity);
-    });
+    // 重排时直接定位新网格，避免翻页动画或旧页面范围覆盖目标页。
+    final previous = _pages;
+    _pages = PageController(initialPage: _page, keepPage: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
   }
 
   void _changePage(int page) => _pages.animateToPage(
@@ -113,216 +111,207 @@ class _MonitorWallState extends State<MonitorWall> {
         if (mounted && _switching) setState(() => _switching = false);
       });
     }
+    final devices = widget.devices;
     return Material(
-      color: const Color(0xff090e15),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final portrait = constraints.maxWidth < constraints.maxHeight;
-          final compact = constraints.maxWidth < 720;
-          final margin = compact ? 6.0 : 14.0;
-          return Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: margin),
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: '返回设备列表',
-                      color: Colors.white,
-                      onPressed: widget.onBack,
-                      icon: const Icon(Icons.arrow_back),
-                    ),
-                    const Expanded(
-                      child: Text(
-                        '多路监看',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 17,
-                        ),
-                      ),
-                    ),
-                    if (widget.devices.isNotEmpty && compact) ..._pager(),
-                  ],
+      color: const Color(0xfff4f6f3),
+      child: Column(
+        children: [
+          _header(),
+          if (devices.isEmpty)
+            const Expanded(
+              child: Center(
+                child: Text(
+                  '当前账号没有设备',
+                  style: TextStyle(color: Color(0xff476663)),
                 ),
               ),
-              if (widget.devices.isEmpty)
-                const Expanded(
-                  child: Center(
+            )
+          else ...[
+            Expanded(
+              child: ScrollConfiguration(
+                key: ObjectKey(_pages),
+                behavior: const MaterialScrollBehavior().copyWith(
+                  dragDevices: {
+                    PointerDeviceKind.mouse,
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.trackpad,
+                  },
+                ),
+                child: PageView.builder(
+                  key: const Key('monitor-pages'),
+                  controller: _pages,
+                  scrollDirection: Axis.vertical,
+                  itemCount: _pageCount,
+                  onPageChanged: (value) {
+                    if (value == _page) return;
+                    setState(() {
+                      _page = value;
+                      _switching = true;
+                    });
+                  },
+                  itemBuilder: (context, page) => Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final tileHeight =
+                            (constraints.maxHeight - 8 * (_rows - 1)) / _rows;
+                        return GridView.builder(
+                          primary: false,
+                          physics: const NeverScrollableScrollPhysics(),
+                          padding: EdgeInsets.zero,
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: _columns,
+                                crossAxisSpacing: 8,
+                                mainAxisSpacing: 8,
+                                mainAxisExtent: math.max(1, tileHeight),
+                              ),
+                          itemCount: _pageSize,
+                          itemBuilder: (context, offset) {
+                            final index = page * _pageSize + offset;
+                            if (index >= devices.length) {
+                              return const _EmptyTile();
+                            }
+                            final device = devices[index];
+                            final available = device.enabled && device.online;
+                            return _MonitorTile(
+                              key: ValueKey('monitor-${device.sn}'),
+                              device: device,
+                              paused: _paused,
+                              video:
+                                  page == _page &&
+                                      !_switching &&
+                                      !_paused &&
+                                      available
+                                  ? RobotVideo(
+                                      robot: widget.robot,
+                                      sn: device.sn,
+                                      control: false,
+                                    )
+                                  : null,
+                              onOpen: available && page == _page
+                                  ? () => widget.onOpen(device)
+                                  : null,
+                              onInfo: widget.onInfo == null
+                                  ? null
+                                  : () => widget.onInfo!(device),
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 42,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Flexible(
                     child: Text(
-                      '当前账号没有设备',
-                      style: TextStyle(color: Colors.white60),
-                    ),
-                  ),
-                )
-              else ...[
-                Expanded(
-                  child: PageView.builder(
-                    key: const Key('monitor-pages'),
-                    controller: _pages,
-                    scrollDirection: Axis.vertical,
-                    itemCount: _pageCount,
-                    onPageChanged: (value) {
-                      if (value == _page) return;
-                      setState(() {
-                        _page = value;
-                        _switching = true;
-                      });
-                    },
-                    itemBuilder: (context, page) => Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: margin,
-                        vertical: 4,
+                      _paused ? '已暂停视频订阅' : '默认静音 · 点击画面进入控制',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xff4d6463),
+                        fontSize: 12,
                       ),
-                      child: _grid(page, portrait, compact ? 4 : 8),
                     ),
                   ),
-                ),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: margin),
-                  child: _toolbar(portrait, compact, constraints.maxWidth),
-                ),
-              ],
-            ],
-          );
-        },
+                  const SizedBox(width: 12),
+                  IconButton(
+                    tooltip: '上一屏',
+                    onPressed: _page == 0 ? null : () => _changePage(_page - 1),
+                    icon: const Icon(Icons.keyboard_arrow_up),
+                    color: const Color(0xff385955),
+                    disabledColor: const Color(0x66385955),
+                  ),
+                  Text(
+                    '${_page + 1} / $_pageCount',
+                    style: const TextStyle(color: Color(0xff385955)),
+                  ),
+                  IconButton(
+                    tooltip: '下一屏',
+                    onPressed: _page + 1 >= _pageCount
+                        ? null
+                        : () => _changePage(_page + 1),
+                    icon: const Icon(Icons.keyboard_arrow_down),
+                    color: const Color(0xff385955),
+                    disabledColor: const Color(0x66385955),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
 
-  Widget _grid(int page, bool portrait, double gap) => LayoutBuilder(
-    builder: (context, constraints) {
-      final rows = portrait ? _layout.columns : _layout.rows;
-      final columns = portrait ? _layout.rows : _layout.columns;
-      final tileHeight = (constraints.maxHeight - gap * (rows - 1)) / rows;
-      return GridView.builder(
-        primary: false,
-        physics: const NeverScrollableScrollPhysics(),
-        padding: EdgeInsets.zero,
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: gap,
-          mainAxisSpacing: gap,
-          mainAxisExtent: math.max(1, tileHeight),
+  Widget _header() {
+    final compact = MediaQuery.sizeOf(context).width < 650;
+    const accent = Color(0xff245c59);
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Color(0xffeaf0ec),
+        border: Border(bottom: BorderSide(color: Color(0xffcadad5))),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 24,
+          vertical: 6,
         ),
-        itemCount: _capacity,
-        itemBuilder: (context, offset) {
-          final index = page * _capacity + offset;
-          if (index >= widget.devices.length) return const _EmptyTile();
-          final device = widget.devices[index];
-          final available = device.enabled && device.online;
-          return _MonitorTile(
-            key: ValueKey('monitor-${device.sn}'),
-            device: device,
-            paused: _paused,
-            video: page == _page && !_switching && !_paused && available
-                ? RobotVideo(robot: widget.robot, sn: device.sn, control: false)
-                : null,
-            onOpen: available && page == _page
-                ? () => widget.onOpen(device)
-                : null,
-          );
-        },
-      );
-    },
-  );
-
-  List<Widget> _pager() => [
-    IconButton(
-      tooltip: '上一屏',
-      onPressed: _page == 0 ? null : () => _changePage(_page - 1),
-      icon: const Icon(Icons.keyboard_arrow_up),
-      color: Colors.white70,
-      disabledColor: Colors.white24,
-    ),
-    Text(
-      '${_page + 1} / $_pageCount',
-      style: const TextStyle(color: Colors.white70),
-    ),
-    IconButton(
-      tooltip: '下一屏',
-      onPressed: _page + 1 >= _pageCount ? null : () => _changePage(_page + 1),
-      icon: const Icon(Icons.keyboard_arrow_down),
-      color: Colors.white70,
-      disabledColor: Colors.white24,
-    ),
-  ];
-
-  Widget _toolbar(bool portrait, bool compact, double width) => SizedBox(
-    height: 52,
-    child: Row(
-      children: [
-        TextButton.icon(
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            foregroundColor: _paused
-                ? const Color(0xff78bcff)
-                : const Color(0xffc3d1e0),
-          ),
-          onPressed: () {
-            setState(() => _paused = !_paused);
-            widget.onPaused?.call(_paused);
-          },
-          icon: Icon(
-            _paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-            size: 18,
-          ),
-          label: Text(_paused ? '恢复监看' : '暂停监看'),
-        ),
-        if (width >= 520)
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(left: 10),
+        child: Row(
+          children: [
+            IconButton(
+              tooltip: '返回设备列表',
+              color: accent,
+              onPressed: widget.onBack,
+              icon: const Icon(Icons.arrow_back),
+            ),
+            if (!compact) ...[
+              const Icon(Icons.grid_view_rounded, color: accent, size: 22),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
               child: Text(
-                _paused ? '已暂停视频订阅' : '静音监看 · 点击画面进入控制',
+                'D1 设备监控',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xff97a8bc), fontSize: 12),
-              ),
-            ),
-          ),
-        for (final layout in _MonitorLayout.values)
-          Flexible(
-            flex: width >= 520 ? 0 : 1,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: TextButton(
-                key: ValueKey('layout-${layout.capacity}'),
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(48, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  backgroundColor: layout == _layout
-                      ? const Color(0xff2459b7)
-                      : const Color(0xff151f2e),
-                  foregroundColor: layout == _layout
-                      ? Colors.white
-                      : const Color(0xffc3d1e0),
-                ),
-                onPressed: () => _selectLayout(layout),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    portrait
-                        ? '${layout.rows}×${layout.columns}'
-                        : '${layout.columns}×${layout.rows}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
+                style: TextStyle(
+                  color: const Color(0xff152d33),
+                  fontWeight: FontWeight.w700,
+                  fontSize: compact ? 18 : 22,
                 ),
               ),
             ),
-          ),
-        if (!compact) ...[const SizedBox(width: 12), ..._pager()],
-      ],
-    ),
-  );
+            if (widget.onRefresh != null)
+              IconButton(
+                tooltip: '刷新设备',
+                color: accent,
+                onPressed: widget.onRefresh,
+                icon: const Icon(Icons.refresh),
+              ),
+            if (widget.devices.isNotEmpty)
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: accent),
+                onPressed: () {
+                  setState(() => _paused = !_paused);
+                  widget.onPaused?.call(_paused);
+                },
+                icon: Icon(
+                  _paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                  size: 18,
+                ),
+                label: Text(_paused ? '恢复监看' : '暂停监看'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _MonitorTile extends StatelessWidget {
@@ -332,12 +321,14 @@ class _MonitorTile extends StatelessWidget {
     required this.video,
     required this.paused,
     required this.onOpen,
+    required this.onInfo,
   });
 
   final RobotDevice device;
   final RobotVideo? video;
   final bool paused;
   final VoidCallback? onOpen;
+  final VoidCallback? onInfo;
 
   @override
   Widget build(BuildContext context) {
@@ -353,111 +344,149 @@ class _MonitorTile extends StatelessWidget {
         ? '监看已暂停'
         : '等待连接';
     return Material(
-      color: const Color(0xff111820),
+      color: const Color(0xffeef3f1),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(6),
-        side: const BorderSide(color: Color(0xff28323d)),
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xffccd9d4)),
       ),
       child: InkWell(
         onTap: onOpen,
         child: LayoutBuilder(
           builder: (context, box) {
-            final small = box.maxHeight < 126 || box.maxWidth < 150;
-            return Column(
+            final preview = Stack(
+              fit: StackFit.expand,
               children: [
-                Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (video != null)
-                        IgnorePointer(child: video)
-                      else
-                        Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  online
-                                      ? Icons.videocam_outlined
-                                      : Icons.videocam_off_outlined,
-                                  color: Colors.white24,
-                                  size: 24,
-                                ),
-                                const SizedBox(height: 6),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                  ),
-                                  child: Text(
-                                    status,
-                                    style: const TextStyle(
-                                      color: Colors.white54,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
+                if (video != null)
+                  IgnorePointer(child: video)
+                else
+                  Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            online
+                                ? Icons.videocam_outlined
+                                : Icons.videocam_off_outlined,
+                            color: const Color(0xff708984),
+                            size: 24,
                           ),
-                        ),
-                      if (video != null && !small)
-                        Positioned(
-                          top: 8,
-                          left: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 3,
-                            ),
-                            color: Colors.black54,
+                          const SizedBox(height: 6),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
                             child: Text(
-                              video!.robot.demo ? '● 演示' : '● 在线',
+                              status,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                color: Color(0xff60d7a9),
-                                fontSize: 11,
+                                color: Color(0xff4d6463),
+                                fontSize: 12,
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                if (video != null)
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 3,
+                      ),
+                      color: Colors.black54,
+                      child: Text(
+                        video!.robot.demo ? '● 演示' : '● 在线',
+                        style: const TextStyle(
+                          color: Color(0xff60d7a9),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+            final title = Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xff172f2c),
+                fontWeight: FontWeight.w700,
+              ),
+            );
+            final settings = onInfo == null
+                ? const SizedBox.shrink()
+                : IconButton(
+                    key: ValueKey('monitor-info-${device.sn}'),
+                    onPressed: onInfo,
+                    tooltip: '设备信息',
+                    icon: const Icon(
+                      Icons.more_horiz,
+                      size: 19,
+                      color: Color(0xff476663),
+                    ),
+                  );
+            if (box.maxWidth >= 340 && box.maxHeight >= 94) {
+              return Row(
+                children: [
+                  Expanded(flex: 6, child: SizedBox.expand(child: preview)),
+                  Expanded(
+                    flex: 4,
+                    child: ColoredBox(
+                      color: const Color(0xfffbfcfb),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 9),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Flexible(child: title),
+                            Flexible(
+                              child: Text(
+                                device.sn,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xff526965),
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                            settings,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
+            return Column(
+              children: [
+                Expanded(child: preview),
                 Container(
-                  height: math.min(small ? 22 : 36, box.maxHeight * .36),
-                  color: const Color(0xff18212b),
-                  padding: EdgeInsets.symmetric(horizontal: small ? 5 : 10),
+                  color: const Color(0xfffbfcfb),
+                  constraints: BoxConstraints(
+                    minHeight: math.min(48.0, box.maxHeight * 0.5),
+                    maxHeight: math.max(0, box.maxHeight * 0.5),
+                  ),
+                  padding: const EdgeInsets.only(left: 10),
                   child: Row(
                     children: [
-                      Icon(
-                        Icons.circle,
-                        size: 6,
-                        color: online
-                            ? const Color(0xff55e6b6)
-                            : const Color(0xff8695a6),
-                      ),
-                      SizedBox(width: small ? 4 : 8),
-                      Expanded(
-                        child: Tooltip(
-                          message: [name, device.sn].join('  ·  '),
-                          child: Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: small ? 11 : 13,
-                            ),
-                          ),
-                        ),
-                      ),
+                      Expanded(child: title),
                       const Icon(
                         Icons.volume_off_outlined,
                         size: 15,
-                        color: Colors.white38,
+                        color: Color(0xff56716d),
                       ),
+                      settings,
                     ],
                   ),
                 ),
@@ -472,16 +501,15 @@ class _MonitorTile extends StatelessWidget {
 
 class _EmptyTile extends StatelessWidget {
   const _EmptyTile();
-
   @override
   Widget build(BuildContext context) => Container(
     decoration: BoxDecoration(
-      color: const Color(0xff0d1218),
-      border: Border.all(color: const Color(0xff1c252f)),
-      borderRadius: BorderRadius.circular(6),
+      color: const Color(0xffe7edea),
+      border: Border.all(color: const Color(0xffd3dfda)),
+      borderRadius: BorderRadius.circular(12),
     ),
     child: const Center(
-      child: Icon(Icons.videocam_outlined, color: Color(0xff202b36)),
+      child: Icon(Icons.videocam_outlined, color: Color(0xffa0b1ac)),
     ),
   );
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:d1_partner/src/official/functions_view.dart';
 import 'package:d1_partner/src/official/monitor_wall.dart';
+import 'package:d1_partner/src/official/patrol_dog_render.dart';
 import 'package:d1_partner/src/robot.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 class _Robot extends RobotSdk {
   @override
   bool get demo => true;
+  @override
+  Future<String> version() async => '1.0.0';
   int requests = 0, stops = 0, exits = 0;
   Completer<List<RobotDevice>>? pending;
   Completer<void>? stopped;
@@ -42,7 +45,7 @@ Future<_Robot> _show(WidgetTester t, {Size size = const Size(800, 390)}) async {
   var ended = false;
   await t.pumpWidget(
     MaterialApp(
-      theme: ThemeData.dark(),
+      theme: ThemeData.light(),
       home: StatefulBuilder(
         builder: (context, update) => ended
             ? const Scaffold(body: Text('已退出'))
@@ -93,10 +96,21 @@ void main() {
   ]) {
     testWidgets('设备详情、搜索、刷新和账号退出 $size', (t) async {
       final r = await _show(t, size: size);
+      expect(find.byType(PatrolDogRender), findsWidgets);
+      final list = t.widget<ReorderableListView>(
+        find.byType(ReorderableListView),
+      );
+      expect(
+        list.scrollDirection,
+        size.width < 580 ? Axis.vertical : Axis.horizontal,
+      );
       await _tap(t, find.byKey(const Key('info-DEMO-D1-01')));
-      expect(find.text('设备信息'), findsOneWidget);
+      expect(find.text('设备管理'), findsOneWidget);
+      expect(find.text('设备资料'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
       expect(find.text('86%'), findsOneWidget);
-      await _tap(t, find.text('关闭'));
+      await _tap(t, find.byTooltip('关闭'));
+      await t.pumpAndSettle();
       await _tap(t, find.byTooltip('刷新设备'));
       expect(r.requests, 2);
       await _tap(t, find.byTooltip('搜索设备'));
@@ -113,8 +127,13 @@ void main() {
       expect(find.text('没有匹配的设备'), findsOneWidget);
       t.view.resetViewInsets();
       await _tap(t, find.byTooltip('关闭搜索'));
-      await _tap(t, find.byTooltip('擎云远控账号'));
+      await _tap(t, find.byIcon(Icons.settings_outlined));
       expect(find.text('测试账号'), findsOneWidget);
+      await t.ensureVisible(find.text('关于应用', skipOffstage: false));
+      await _frame(t);
+      expect(find.text('SDK 版本　1.0.0'), findsOneWidget);
+      await t.ensureVisible(find.text('退出登录', skipOffstage: false));
+      await _frame(t);
       await _tap(t, find.text('退出登录'));
       expect(r.exits, 0);
       await _tap(t, find.text('确认退出'));
@@ -161,7 +180,7 @@ void main() {
     await t.enterText(find.byKey(const Key('device-search')), '一号');
     await _frame(t);
     await _tap(t, find.byKey(const Key('info-DEMO-D1-01')));
-    expect(find.text('设备信息'), findsOneWidget);
+    expect(find.text('设备管理'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -243,6 +262,55 @@ void main() {
     expect(find.text('巡检一号'), findsOneWidget);
     expect(find.byType(RobotVideo), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('监看页可打开详情并跟踪最新状态，设备移除后清空资料', (t) async {
+    final r = await _show(t);
+    await _tap(t, find.text('监看'));
+    await _tap(t, find.byTooltip('刷新设备'));
+    expect(r.requests, 2);
+    await _tap(t, find.byKey(const Key('monitor-info-DEMO-D1-01')));
+    expect(find.text('设备管理'), findsOneWidget);
+    expect(find.byType(RobotVideo, skipOffstage: false), findsNothing);
+    expect(find.text('86%'), findsOneWidget);
+    r.pending = Completer<List<RobotDevice>>();
+    await t.pump(const Duration(seconds: 5));
+    r.pending!.complete([
+      const RobotDevice(
+        sn: 'DEMO-D1-01',
+        name: '巡检一号',
+        online: true,
+        power: 68,
+      ),
+    ]);
+    await _frame(t);
+    expect(find.text('68%'), findsOneWidget);
+    expect(find.text('未连接'), findsOneWidget);
+    r.pending = Completer<List<RobotDevice>>();
+    await t.pump(const Duration(seconds: 5));
+    r.pending!.complete([]);
+    await _frame(t);
+    expect(find.text('设备当前不可用'), findsOneWidget);
+    expect(find.text('巡检一号'), findsNothing);
+    await _tap(t, find.byTooltip('关闭'));
+    await t.pumpAndSettle();
+    expect(find.text('当前账号没有设备'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('账号过期同时关闭设置页和退出确认框', (t) async {
+    final r = await _show(t);
+    await _tap(t, find.text('设置'));
+    await _tap(t, find.text('退出登录'));
+    r.pending = Completer<List<RobotDevice>>();
+    await t.pump(const Duration(seconds: 5));
+    r.pending!.completeError(const RobotException('过期', expired: true));
+    await _frame(t);
+    await _frame(t);
+    expect(find.text('设置'), findsNothing);
+    expect(find.text('确认退出'), findsNothing);
+    expect(find.text('已退出'), findsOneWidget);
+    expect(r.exits, 1);
   });
 
   for (final confirmed in [false, true]) {

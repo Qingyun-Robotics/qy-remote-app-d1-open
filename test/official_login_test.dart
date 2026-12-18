@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:d1_partner/src/official/login_view.dart';
+import 'package:d1_partner/src/official/patrol_dog_render.dart';
 import 'package:d1_partner/src/robot.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,7 +37,7 @@ Future<void> _show(WidgetTester tester, _TestRobot robot, Size size) async {
   String? account;
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData.dark(),
+      theme: ThemeData.light(),
       home: StatefulBuilder(
         builder: (_, setState) => account == null
             ? LoginView(
@@ -59,7 +60,20 @@ void main() {
       final robot = _TestRobot(demo: true);
       await _show(tester, robot, size);
       expect(find.byKey(Key('login-layout-$layout')), findsOneWidget);
-      expect(find.text('CLOUDROOM ID'), findsOneWidget);
+      expect(find.text('擎云遥控'), findsOneWidget);
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        const Color(0xfff4f6f3),
+      );
+      final product = find.byType(PatrolDogRender);
+      expect(product, findsOneWidget);
+      final renderBox = tester.getRect(product);
+      final button = tester.getRect(_submit);
+      if (layout == 'mobile') {
+        expect(renderBox.bottom, lessThan(button.top));
+      } else {
+        expect(renderBox.right, lessThan(button.left));
+      }
       expect(find.text('离线演示'), findsOneWidget);
       expect(find.text('演示账号'), findsOneWidget);
       expect(find.text('无需密码'), findsOneWidget);
@@ -71,6 +85,19 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('手机竖屏键盘弹出时隐藏产品图，保留输入内容', (tester) async {
+    await _show(tester, _TestRobot(), const Size(360, 720));
+    await tester.enterText(_account, 'tester');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expect(find.byType(PatrolDogRender), findsNothing);
+    expect(tester.widget<TextField>(_account).controller!.text, 'tester');
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.byType(PatrolDogRender), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('平板键盘弹出后保持焦点，回车提交，等待期间禁止重复请求', (tester) async {
     final robot = _TestRobot()..delay = Completer<void>();

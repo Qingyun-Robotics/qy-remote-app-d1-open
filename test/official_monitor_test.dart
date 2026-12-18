@@ -17,7 +17,7 @@ final _feeds = find.byType(RobotVideo, skipOffstage: false);
 
 List<String> _visible(WidgetTester tester) {
   final feeds = tester.widgetList<RobotVideo>(_feeds).toList();
-  expect(feeds.length, lessThanOrEqualTo(12));
+  expect(feeds.length, lessThanOrEqualTo(9));
   expect(feeds.every((feed) => !feed.control), isTrue);
   return feeds.map((feed) => feed.sn).toList();
 }
@@ -27,6 +27,8 @@ Widget _wall(
   List<RobotDevice> devices, {
   ValueChanged<RobotDevice>? onOpen,
   VoidCallback? onBack,
+  ValueChanged<RobotDevice>? onInfo,
+  VoidCallback? onRefresh,
   bool initiallyPaused = false,
   ValueChanged<bool>? onPaused,
 }) => MaterialApp(
@@ -37,6 +39,8 @@ Widget _wall(
         devices: devices,
         onOpen: onOpen ?? (_) {},
         onBack: onBack ?? () {},
+        onInfo: onInfo ?? (_) {},
+        onRefresh: onRefresh ?? () {},
         initiallyPaused: initiallyPaused,
         onPaused: onPaused,
       ),
@@ -45,52 +49,71 @@ Widget _wall(
 );
 
 void main() {
-  for (final size in [
-    const Size(320, 568),
-    const Size(568, 320),
-    const Size(1200, 800),
+  for (final (size, columns, rows) in const [
+    (Size(320, 568), 1, 3),
+    (Size(568, 320), 2, 1),
+    (Size(740, 360), 3, 2),
+    (Size(1200, 800), 3, 3),
   ]) {
     testWidgets('监看墙只显示当前屏的只读画面，可暂停、翻屏和恢复 $size', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
       addTearDown(tester.view.reset);
-      final devices = _devices(26);
+      final capacity = columns * rows;
+      final devices = _devices(capacity * 2 + 1);
       await tester.pumpWidget(_wall(_DemoRobot(), devices));
+      expect(find.text('D1 设备监控'), findsOneWidget);
+      expect(find.text('默认静音 · 点击画面进入控制'), findsOneWidget);
       expect(find.text('1 / 3'), findsOneWidget);
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      final layout =
+          grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      expect(layout.crossAxisCount, columns);
+      expect(layout.mainAxisSpacing, 8);
+      expect(layout.crossAxisSpacing, 8);
+      expect(_visible(tester), devices.take(capacity).map((d) => d.sn));
       expect(
-        find.text(size.width < size.height ? '3×4' : '4×3'),
-        findsOneWidget,
+        find.text('DEMO-0'),
+        size.width >= 1100 ? findsOneWidget : findsNothing,
       );
-      expect(_visible(tester), devices.take(12).map((d) => d.sn));
-
+      expect(
+        find.byIcon(Icons.volume_off_outlined),
+        size.width >= 1100 ? findsNothing : findsNWidgets(capacity),
+      );
       final previous = tester.elementList(_feeds).toList();
       await tester.tap(find.byTooltip('下一屏'));
       // 翻页动画的每一帧都只允许一屏，包含屏外预构建的页面。
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 30));
         final current = _visible(tester);
-        if (current.contains('DEMO-12')) {
+        if (current.contains('DEMO-$capacity')) {
           expect(previous.every((element) => !element.mounted), isTrue);
         }
       }
       expect(find.text('2 / 3'), findsOneWidget);
-      expect(_visible(tester), devices.skip(12).take(12).map((d) => d.sn));
+      expect(
+        _visible(tester),
+        devices.skip(capacity).take(capacity).map((d) => d.sn),
+      );
 
       await tester.tap(find.text('暂停监看'));
       await tester.pumpAndSettle();
       expect(_feeds, findsNothing);
-      expect(find.text('监看已暂停'), findsNWidgets(12));
+      expect(find.text('监看已暂停'), findsNWidgets(capacity));
       await tester.tap(find.byTooltip('下一屏'));
       await tester.pumpAndSettle();
       expect(find.text('3 / 3'), findsOneWidget);
       expect(_feeds, findsNothing);
       await tester.tap(find.text('恢复监看'));
       await tester.pumpAndSettle();
-      expect(_visible(tester), ['DEMO-24', 'DEMO-25']);
+      expect(_visible(tester), [devices.last.sn]);
 
       await tester.tap(find.byTooltip('上一屏'));
       await tester.pumpAndSettle();
-      expect(_visible(tester), devices.skip(12).take(12).map((d) => d.sn));
+      expect(
+        _visible(tester),
+        devices.skip(capacity).take(capacity).map((d) => d.sn),
+      );
       final mounted = tester.elementList(_feeds).toList();
       await tester.pumpWidget(const SizedBox.shrink());
       expect(mounted.every((element) => !element.mounted), isTrue);
@@ -143,10 +166,24 @@ void main() {
       ),
     ];
     final selected = <RobotDevice>[];
-    var backs = 0;
+    final info = <RobotDevice>[];
+    var backs = 0, refreshes = 0;
     await tester.pumpWidget(
-      _wall(_DemoRobot(), devices, onOpen: selected.add, onBack: () => backs++),
+      _wall(
+        _DemoRobot(),
+        devices,
+        onOpen: selected.add,
+        onBack: () => backs++,
+        onInfo: info.add,
+        onRefresh: () => refreshes++,
+      ),
     );
+    await tester.tap(find.byTooltip('刷新设备'));
+    expect(refreshes, 1);
+    await tester.tap(find.byKey(const ValueKey('monitor-info-DEMO-0')));
+    await tester.pumpAndSettle();
+    expect(info, [devices.first]);
+    expect(selected, isEmpty);
     expect(_visible(tester), ['DEMO-0']);
     expect(find.text('● 演示'), findsOneWidget);
     expect(find.text('设备离线'), findsOneWidget);
@@ -161,7 +198,7 @@ void main() {
     expect(backs, 1);
   });
 
-  testWidgets('手动布局保留原屏首台设备，支持纵向翻页、旋转和设备数减少', (tester) async {
+  testWidgets('纵向翻页、旋转和调大字号时保留原屏首台设备，支持设备数减少', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 720);
     addTearDown(tester.view.reset);
@@ -173,34 +210,29 @@ void main() {
       const Offset(0, -460),
     );
     await tester.pumpAndSettle();
-    expect(_visible(tester), ['DEMO-12', 'DEMO-13', 'DEMO-14']);
-
-    await tester.tap(find.byKey(const ValueKey('layout-1')));
-    await tester.pumpAndSettle();
-    expect(find.text('13 / 15'), findsOneWidget);
-    expect(_visible(tester), ['DEMO-12']);
-    await tester.tap(find.byKey(const ValueKey('layout-9')));
-    await tester.pumpAndSettle();
-    expect(find.text('2 / 2'), findsOneWidget);
-    expect(_visible(tester), devices.skip(9).map((d) => d.sn));
-    await tester.tap(find.byKey(const ValueKey('layout-4')));
-    await tester.pumpAndSettle();
-    expect(find.text('3 / 4'), findsOneWidget);
-    expect(_visible(tester), devices.skip(8).take(4).map((d) => d.sn));
+    expect(_visible(tester), ['DEMO-3', 'DEMO-4', 'DEMO-5']);
+    expect(find.text('2 / 5'), findsOneWidget);
 
     tester.view.physicalSize = const Size(720, 360);
     await tester.pumpAndSettle();
-    expect(find.text('4×3'), findsOneWidget);
-    expect(_visible(tester), devices.skip(8).take(4).map((d) => d.sn));
+    expect(find.text('1 / 4'), findsOneWidget);
+    expect(_visible(tester), devices.take(4).map((d) => d.sn));
+    await tester.tap(find.byTooltip('下一屏'));
+    await tester.pumpAndSettle();
 
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(find.text('5 / 15'), findsOneWidget);
+    expect(_visible(tester), ['DEMO-4']);
     final previous = tester.elementList(_feeds).toList();
     await tester.pumpWidget(_wall(robot, _devices(15)));
     await tester.pumpAndSettle();
     expect(tester.elementList(_feeds), previous);
     await tester.pumpWidget(_wall(robot, _devices(2)));
     await tester.pumpAndSettle();
-    expect(find.text('1 / 1'), findsOneWidget);
-    expect(_visible(tester), ['DEMO-0', 'DEMO-1']);
+    expect(find.text('2 / 2'), findsOneWidget);
+    expect(_visible(tester), ['DEMO-1']);
     await tester.pumpWidget(_wall(robot, []));
     await tester.pumpAndSettle();
     expect(_feeds, findsNothing);

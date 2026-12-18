@@ -11,15 +11,16 @@ class _Robot extends RobotSdk {
   bool get demo => true;
   final motions = <List<double>>[];
   final events = <String>[];
-  bool video = true, failStop = false, expired = false;
+  bool video = true, dog = true, failStop = false, expired = false;
   String? error;
-  Completer<void>? release, openMic, moving;
+  Completer<void>? release, openMic, moving, stopping;
 
   @override
   Future<Map<String, dynamic>> status() async {
     if (expired) throw const RobotException('登录过期', expired: true);
     final snapshot = await super.status();
     if (!video) snapshot['video'] = false;
+    if (!dog) snapshot['dog'] = false;
     if (error != null) snapshot['error'] = error!;
     return snapshot;
   }
@@ -38,6 +39,7 @@ class _Robot extends RobotSdk {
   @override
   Future<void> stop() async {
     events.add('stop');
+    await stopping?.future;
     if (failStop) throw const RobotException('设备离线');
   }
 
@@ -96,7 +98,7 @@ Future<_Robot> _open(
   await t.tap(find.text('进入'));
   await t.pumpAndSettle();
   expect(
-    compact ? find.text('按住方向键操作，松开停止') : find.byKey(const Key('stick-移动')),
+    compact ? find.text('按住方向键操作，松开停止') : find.byKey(const Key('stick-left')),
     findsOneWidget,
   );
   return r;
@@ -279,22 +281,73 @@ void main() {
   });
 
   const landscape = Size(960, 480);
-  final left = find.byKey(const Key('stick-移动'));
-  final right = find.byKey(const Key('stick-转向'));
+  final left = find.byKey(const Key('stick-left'));
+  final right = find.byKey(const Key('stick-right'));
   final emergency = find.byKey(const Key('official-emergency'));
+
+  Future<TestGesture> drag(WidgetTester t, Finder side, Offset delta) async {
+    final gesture = await t.startGesture(t.getCenter(side));
+    await gesture.moveBy(delta);
+    await t.pump();
+    return gesture;
+  }
+
+  Future<void> selectHD(WidgetTester t) async {
+    await t.tap(find.byTooltip('切换镜头'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('高清优先'));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('触摸不移动，左杆水平为转向，右杆垂直无效，右杆水平为平移', (t) async {
+    final r = await _open(t, compact: false, size: landscape);
+    final a = await t.startGesture(t.getCenter(left) + const Offset(-14, 7));
+    await t.pump(const Duration(milliseconds: 110));
+    expect(r.motions, isEmpty);
+    await a.moveBy(const Offset(-15, 0));
+    await t.pump();
+    expect(r.motions.last, [0, 0, lessThan(0), 0]);
+    await a.up();
+    await t.pump();
+    final b = await drag(t, right, const Offset(0, -15));
+    expect(r.motions, hasLength(1));
+    await b.moveBy(const Offset(14, 0));
+    await t.pump();
+    expect(r.motions.last, [greaterThan(0), 0, 0, 0]);
+    await b.up();
+    await t.pump();
+    expect(r.events, ['stop', 'stop']);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('音量滑动只在松手时提交，初始显示未确认', (t) async {
+    final r = await _open(t, compact: false, size: landscape);
+    await t.tap(find.byTooltip('音量'));
+    await t.pumpAndSettle();
+    expect(find.text('板端未确认'), findsNWidgets(2));
+    final g = await t.startGesture(t.getCenter(find.byType(Slider).first));
+    await g.moveBy(const Offset(20, 0));
+    await t.pump();
+    expect(r.events, isEmpty);
+    await g.up();
+    await t.pumpAndSettle();
+    expect(r.events.single, startsWith('micGain:'));
+    expect(find.textContaining('上次设置'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('全屏双摇杆同时控制，单侧松手只清该侧，双侧松手立即停车', (t) async {
     final r = await _open(t, compact: false, size: landscape);
-    final a = await t.startGesture(t.getCenter(left) + const Offset(0, -20));
+    final a = await drag(t, left, const Offset(12, -20));
     await t.pump();
     expect(r.motions.single[1], greaterThan(0));
-    final b = await t.startGesture(t.getCenter(right) + const Offset(30, -15));
+    final b = await drag(t, right, const Offset(30, -15));
     await t.pump(const Duration(milliseconds: 110));
-    expect(r.motions.last, [0, greaterThan(0), greaterThan(0), 0]);
+    expect(r.motions.last, [greaterThan(0), greaterThan(0), greaterThan(0), 0]);
     expect(r.motions.expand((a) => a).every((v) => v.abs() <= .4), isTrue);
     await a.up();
     await t.pump();
-    expect(r.motions.last, [0, 0, greaterThan(0), 0]);
+    expect(r.motions.last, [greaterThan(0), 0, 0, 0]);
     await b.up();
     await t.pump();
     expect(r.events, ['stop']);
@@ -306,7 +359,7 @@ void main() {
 
   testWidgets('全屏摇杆滑出、断流和急停均撤销旧触点', (t) async {
     final r = await _open(t, compact: false, size: landscape);
-    final a = await t.startGesture(t.getCenter(left) + const Offset(0, -20));
+    final a = await drag(t, left, const Offset(0, -20));
     await t.pump();
     await a.moveBy(const Offset(150, 0));
     await t.pump();
@@ -314,7 +367,7 @@ void main() {
     await a.up();
     expect(r.events, ['stop']);
     expect(r.motions, hasLength(1));
-    final b = await t.startGesture(t.getCenter(right) + const Offset(20, 0));
+    final b = await drag(t, right, const Offset(20, 0));
     r.video = false;
     await t.pump(const Duration(milliseconds: 410));
     expect(r.events, ['stop', 'stop']);
@@ -325,7 +378,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 110));
     expect(r.motions.length, count);
     await b.up();
-    final c = await t.startGesture(t.getCenter(left) + const Offset(10, -20));
+    final c = await drag(t, left, const Offset(10, -20));
     await t.pump();
     await t.tap(emergency);
     await t.pump();
@@ -345,15 +398,16 @@ void main() {
     await talk.up();
     await t.pump();
     expect(r.events, ['mic:true', 'mic:false']);
-    await t.tap(find.text('自动'));
-    await t.pumpAndSettle();
+    await selectHD(t);
     expect(r.events.last, 'camera:hd');
-    await t.tap(find.byTooltip('上装灯光'));
+    await t.tap(find.byTooltip('灯光'));
     await t.pumpAndSettle();
-    await t.tap(find.text('近光灯 关'));
+    await t.tap(find.text('近光灯'));
     await t.pumpAndSettle();
     expect(r.events.last, 'nearOn:');
-    expect(find.text('近光灯 开'), findsOneWidget);
+    await t.tap(find.text('近光灯'));
+    await t.pumpAndSettle();
+    expect(r.events.last, 'nearOff:');
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('文字喊话'));
@@ -383,7 +437,7 @@ void main() {
       await t.pumpAndSettle();
       expect(emergency.hitTestable(), findsOneWidget);
       expect(left.hitTestable(), findsOneWidget);
-      await t.tap(find.text('音量'));
+      await t.tap(find.byTooltip('音量'));
       await t.pumpAndSettle();
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
@@ -407,7 +461,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 120));
     await a.up();
     expect(r.motions, isEmpty);
-    final b = await t.startGesture(t.getCenter(left) + const Offset(0, -20));
+    final b = await drag(t, left, const Offset(0, -20));
     await b.moveTo(corner);
     await t.pump();
     expect(r.events, ['stop']);
@@ -418,7 +472,7 @@ void main() {
   testWidgets('另一侧居中，松开移动摇杆时不等待在途运动返回', (t) async {
     final r = await _open(t, compact: false, size: landscape);
     r.moving = Completer<void>();
-    final a = await t.startGesture(t.getCenter(left) + const Offset(0, -20));
+    final a = await drag(t, left, const Offset(0, -20));
     final b = await t.startGesture(t.getCenter(right));
     await a.up();
     await t.pump();
@@ -432,7 +486,7 @@ void main() {
 
   testWidgets('全屏控制期间登录失效会先停车，再退出接管', (t) async {
     final r = await _open(t, compact: false, size: landscape);
-    final a = await t.startGesture(t.getCenter(left) + const Offset(0, -20));
+    final a = await drag(t, left, const Offset(0, -20));
     r.expired = true;
     await t.pump(const Duration(milliseconds: 410));
     await t.pumpAndSettle();
@@ -444,11 +498,63 @@ void main() {
   testWidgets('切换画面前停止失败会锁定控制并阻止切换', (t) async {
     final r = await _open(t, compact: false, size: landscape);
     r.failStop = true;
-    await t.tap(find.text('自动'));
-    await t.pumpAndSettle();
+    await selectHD(t);
     expect(r.events, ['stop']);
     expect(find.textContaining('停止未确认'), findsOneWidget);
     expect(emergency.hitTestable(), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('等待停车时允许急停，保持锁定到再次确认退出', (t) async {
+    final r = await _open(t, compact: false, size: landscape);
+    r.stopping = Completer<void>();
+    final gesture = await drag(t, left, const Offset(0, -10));
+    await t.tap(find.byTooltip('结束控制'));
+    await t.pump();
+    expect(r.events, ['stop']);
+    await t.tap(emergency);
+    await t.pump();
+    expect(r.events, ['stop', 'emergency']);
+    r.stopping!.complete();
+    await gesture.up();
+    await t.pumpAndSettle();
+    expect(find.textContaining('已请求急停'), findsOneWidget);
+    await t.tap(find.byTooltip('结束控制'));
+    await t.pumpAndSettle();
+    expect(r.events, ['stop', 'emergency', 'leave']);
+  });
+
+  testWidgets('停止超时保持锁定，迟到的回执不解锁', (t) async {
+    final r = await _open(t, compact: false, size: landscape);
+    r.stopping = Completer<void>();
+    final gesture = await drag(t, left, const Offset(0, -10));
+    await gesture.up();
+    await t.pump(const Duration(seconds: 4));
+    r.stopping!.complete();
+    await t.pumpAndSettle();
+    expect(find.textContaining('停止未确认'), findsOneWidget);
+    expect(emergency.hitTestable(), findsOneWidget);
+    expect(left.hitTestable(), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('播报快捷语保留输入草稿，机身离线覆盖旧通知', (t) async {
+    final r = await _open(t, compact: false, size: landscape);
+    await t.tap(find.byTooltip('文字喊话'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), '未发布的草稿');
+    await t.tap(find.text('前方施工，请绕行'));
+    await t.pumpAndSettle();
+    expect(r.events.last, 'speak:前方施工，请绕行');
+    expect(find.text('未发布的草稿'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.tap(find.text('站立'));
+    await t.pumpAndSettle();
+    r.dog = false;
+    await t.pump(const Duration(milliseconds: 410));
+    expect(find.text('运动通道未就绪'), findsOneWidget);
+    expect(find.text('控制中'), findsNothing);
+    expect(left.hitTestable(), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
 }

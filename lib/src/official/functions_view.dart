@@ -1,11 +1,19 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../robot.dart';
-import 'app_background.dart';
+import 'control/control_workspace.dart';
 import 'monitor_wall.dart';
+import 'patrol_dog_render.dart';
+
+part 'device_settings.dart';
+
+const _paper = Color(0xfff4f6f3);
+const _ink = Color(0xff152d33);
+const _muted = Color(0xff4f6666);
+const _line = Color(0xffcadaD5);
+const _accent = Color(0xff245c59);
 
 /// Android 机器人列表。长按卡片调整本次登录期间的顺序。
 class FunctionsView extends StatefulWidget {
@@ -27,7 +35,11 @@ class FunctionsView extends StatefulWidget {
 class _FunctionsViewState extends State<FunctionsView>
     with WidgetsBindingObserver {
   late final Timer _timer;
-  List<RobotDevice> _devices = [];
+  final _latest = ValueNotifier<List<RobotDevice>>([]);
+  List<RobotDevice> get _devices => _latest.value;
+  set _devices(List<RobotDevice> next) => _latest.value = next;
+
+  MaterialPageRoute<void>? _page;
   List<String> _order = [];
   Future<void>? _refreshing;
   DialogRoute<bool>? _dialog;
@@ -50,6 +62,7 @@ class _FunctionsViewState extends State<FunctionsView>
   void dispose() {
     _timer.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    _latest.dispose();
     super.dispose();
   }
 
@@ -138,6 +151,8 @@ class _FunctionsViewState extends State<FunctionsView>
     final dialog = _dialog;
     if (dialog != null && dialog.isActive)
       dialog.navigator?.removeRoute(dialog);
+    final page = _page;
+    if (page != null && page.isActive) page.navigator?.removeRoute(page);
     String? notice = expired ? '登录已过期，请重新登录' : null;
     try {
       await widget.robot.logout();
@@ -159,7 +174,7 @@ class _FunctionsViewState extends State<FunctionsView>
     required IconData icon,
     required String title,
     required Widget content,
-    String? action,
+    required String action,
     bool danger = false,
   }) async {
     if (_busy || _hidden || _dialog != null) return false;
@@ -167,49 +182,60 @@ class _FunctionsViewState extends State<FunctionsView>
     final epoch = _visibilityEpoch;
     final dialog = DialogRoute<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        backgroundColor: const Color(0xff0d1218),
-        insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-        constraints: const BoxConstraints(maxWidth: 430),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: Color(0x2effffff)),
+      builder: (context) => Theme(
+        data: ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: _accent,
+            primary: _accent,
+            surface: ControlWorkspace.surface,
+            onSurface: _ink,
+          ),
         ),
-        title: Row(
-          children: [
-            Icon(icon, color: const Color(0xff3b82f6), size: 21),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
+        child: AlertDialog(
+          scrollable: true,
+          backgroundColor: ControlWorkspace.surface,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 18,
+            vertical: 12,
+          ),
+          constraints: const BoxConstraints(maxWidth: 480),
+          title: Row(
+            children: [
+              Icon(icon, color: _accent),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
+              IconButton(
+                tooltip: '关闭',
+                onPressed: () => Navigator.pop(context, false),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          content: SizedBox(width: 420, child: content),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: danger ? ControlWorkspace.danger : _accent,
+              ),
+              child: Text(action),
             ),
           ],
         ),
-        content: content,
-        actions: [
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(action == null ? '关闭' : '取消'),
-          ),
-          if (action != null)
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: danger
-                  ? FilledButton.styleFrom(
-                      backgroundColor: const Color(0xffc73741),
-                      foregroundColor: Colors.white,
-                    )
-                  : null,
-              child: Text(action),
-            ),
-        ],
       ),
     );
     _dialog = dialog;
@@ -224,65 +250,35 @@ class _FunctionsViewState extends State<FunctionsView>
         epoch == _visibilityEpoch;
   }
 
-  Future<void> _showAccountDialog() async {
-    final logout = await _showDialog(
-      icon: Icons.account_circle_outlined,
-      title: '擎云远控账号',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            widget.account.isEmpty ? '已登录' : widget.account,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            widget.robot.demo ? '离线演示账号' : '当前登录的擎云远控账号',
-            style: const TextStyle(fontSize: 13, color: Colors.white54),
-          ),
-        ],
+  Future<void> _openPage(WidgetBuilder builder) async {
+    if (_busy || _hidden || _dialog != null || _page != null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final route = MaterialPageRoute<void>(builder: builder);
+    setState(() => _page = route);
+    try {
+      await Navigator.of(context).push(route);
+    } finally {
+      if (mounted) setState(() => _page = null);
+    }
+  }
+
+  void _openSettings() {
+    _openPage(
+      (context) => _AppSettingsPage(
+        account: widget.account,
+        robot: widget.robot,
+        onLogout: () => _confirm(),
       ),
-      action: '退出登录',
-      danger: true,
     );
-    if (mounted && logout) await _confirm();
   }
 
   void _showDeviceDialog(RobotDevice device) {
-    _showDialog(
-      icon: Icons.info_outline_rounded,
-      title: '设备信息',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final entry in {
-            '设备名称': _deviceName(device),
-            '设备型号': 'D1',
-            'SN 码': device.sn,
-            '备注': device.remark.trim().isEmpty ? '暂无' : device.remark,
-            '设备状态': _status(device),
-            '机身连接': _online(device) && device.dog ? '已连接' : '未连接',
-            if (device.power != null) '电量': '${device.power!.round()}%',
-          }.entries)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 80,
-                    child: Text(
-                      entry.key,
-                      style: const TextStyle(color: Colors.white54),
-                    ),
-                  ),
-                  Expanded(child: Text(entry.value)),
-                ],
-              ),
-            ),
-        ],
+    _openPage(
+      (context) => ValueListenableBuilder<List<RobotDevice>>(
+        valueListenable: _latest,
+        builder: (context, items, _) => _DeviceSettingsPage(
+          device: items.where((item) => item.sn == device.sn).firstOrNull,
+        ),
       ),
     );
   }
@@ -362,38 +358,38 @@ class _FunctionsViewState extends State<FunctionsView>
         )
         .toList();
     final wall =
-        _watching && !_busy && !_hidden && !_failed && _devices.isNotEmpty;
+        _watching &&
+        !_busy &&
+        !_hidden &&
+        !_failed &&
+        _page == null &&
+        _devices.isNotEmpty;
     return PopScope<void>(
       canPop: !_busy && !_watching && !_searching,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _watch(false);
       },
       child: Scaffold(
-        backgroundColor: const Color(0xff080b0f),
+        backgroundColor: _paper,
         resizeToAvoidBottomInset: false,
         body: SafeArea(
-          child: Stack(
-            children: [
-              const Positioned.fill(child: AppBackground()),
-              if (wall)
-                Positioned.fill(
-                  child: MonitorWall(
-                    robot: widget.robot,
-                    devices: _devices,
-                    initiallyPaused: _paused,
-                    onPaused: (value) => _paused = value,
-                    onOpen: (d) => _confirm(device: d),
-                    onBack: () => _watch(false),
-                  ),
+          child: wall
+              ? MonitorWall(
+                  robot: widget.robot,
+                  devices: _devices,
+                  initiallyPaused: _paused,
+                  onPaused: (value) => _paused = value,
+                  onOpen: (d) => _confirm(device: d),
+                  onBack: () => _watch(false),
+                  onInfo: _showDeviceDialog,
+                  onRefresh: _refresh,
                 )
-              else if (_busy || _hidden)
-                const Center(child: CircularProgressIndicator())
-              else
-                Column(
+              : _busy || _hidden
+              ? const Center(child: CircularProgressIndicator(color: _accent))
+              : Column(
                   children: [
                     _Header(
-                      account: widget.robot.demo ? '离线演示' : widget.account,
-                      onAccountTap: _showAccountDialog,
+                      onSettingsTap: _openSettings,
                       onRefresh: _refreshing == null ? _refresh : null,
                       onSearch: () => setState(() {
                         _searching = !_searching;
@@ -404,27 +400,40 @@ class _FunctionsViewState extends State<FunctionsView>
                     ),
                     if (_searching)
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
                         child: TextField(
                           key: const Key('device-search'),
                           autofocus: true,
+                          style: const TextStyle(color: _ink),
+                          cursorColor: _accent,
                           onTapOutside: (_) =>
                               FocusManager.instance.primaryFocus?.unfocus(),
                           onChanged: (text) => setState(
                             () => _query = text.trim().toLowerCase(),
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             isDense: true,
+                            filled: true,
+                            fillColor: Colors.white,
                             hintText: '搜索名称、备注或 SN',
-                            border: OutlineInputBorder(),
+                            hintStyle: const TextStyle(color: _muted),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: const BorderSide(color: _line),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: const BorderSide(color: _accent),
+                            ),
                           ),
                         ),
                       ),
                     Expanded(child: _body(results)),
                   ],
                 ),
-            ],
-          ),
         ),
       ),
     );
@@ -433,7 +442,7 @@ class _FunctionsViewState extends State<FunctionsView>
   Widget _body(List<RobotDevice> results) {
     if (results.isEmpty) {
       if (_devices.isEmpty && !_failed && _refreshing != null) {
-        return const Center(child: CircularProgressIndicator());
+        return const Center(child: CircularProgressIndicator(color: _accent));
       }
       return Center(
         child: Text(
@@ -442,64 +451,58 @@ class _FunctionsViewState extends State<FunctionsView>
               : _devices.isEmpty
               ? '当前账号没有设备'
               : '没有匹配的设备',
-          style: const TextStyle(color: Colors.white60),
+          style: const TextStyle(color: _muted),
         ),
       );
     }
     return LayoutBuilder(
-      builder: (context, box) {
-        final portrait = box.maxWidth < box.maxHeight;
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final portrait =
+            constraints.maxWidth < 580 ||
+            (scale > 1.45 && constraints.maxWidth < 840);
         final width = portrait
-            ? (box.maxWidth * .68).clamp(196.0, 300.0)
-            : (box.maxWidth * 152 / 668).clamp(162.0, 300.0);
-        final gap = (box.maxWidth * 14 / 668).clamp(12.0, 22.0);
-        final margin = (box.maxWidth * 30 / 668).clamp(18.0, 42.0);
-        final vertical = math.max(
-          (box.maxHeight - width * 2.1) / 2,
-          (box.maxHeight * .067).clamp(3.0, 30.0),
-        );
+            ? constraints.maxWidth - 40
+            : (constraints.maxWidth * .36).clamp(260.0, 364.0).toDouble();
+
         return ReorderableListView.builder(
           key: ValueKey(_query),
-          padding: EdgeInsets.symmetric(horizontal: margin, vertical: vertical),
-          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.all(20),
+          scrollDirection: portrait ? Axis.vertical : Axis.horizontal,
           buildDefaultDragHandles: false,
           onReorderItem: (from, to) => _reorder(results, from, to),
-          proxyDecorator: (child, index, animation) {
-            return AnimatedBuilder(
-              animation: animation,
-              child: child,
-              builder: (context, child) {
-                final lift = Curves.easeOut.transform(animation.value);
-                return Transform.scale(
-                  scale: 1 + (0.035 * lift),
-                  child: Material(
-                    color: Colors.transparent,
-                    elevation: 10 * lift,
-                    shadowColor: Colors.black54,
-                    borderRadius: BorderRadius.circular(10),
-                    child: child,
-                  ),
-                );
-              },
-            );
-          },
           itemCount: results.length,
           itemBuilder: (context, index) {
             final device = results[index];
+            final remark = device.remark.trim();
             return Padding(
               key: ValueKey(device.sn),
               padding: EdgeInsets.only(
-                right: index == results.length - 1 ? 0 : gap,
+                right: portrait ? 0 : 16,
+                bottom: portrait ? 12 : 0,
               ),
               child: ReorderableDelayedDragStartListener(
                 index: index,
-                child: _DeviceCard(
-                  device: device,
-                  width: width,
-                  onTap: _online(device)
-                      ? () => _confirm(device: device)
-                      : null,
-                  onSettingTap: () => _showDeviceDialog(device),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: width,
+                    height: portrait
+                        ? (155.0 + (scale - 1).clamp(0, 2) * 68)
+                        : (constraints.maxHeight - 40)
+                              .clamp(1.0, 354.0)
+                              .toDouble(),
+                    child: _DeviceCard(
+                      device: device,
+                      displayName: _deviceName(device),
+                      remark: remark.isEmpty ? null : remark,
+                      modelLabel: 'D1',
+                      onTap: _online(device)
+                          ? () => _confirm(device: device)
+                          : null,
+                      onSettingTap: () => _showDeviceDialog(device),
+                    ),
+                  ),
                 ),
               ),
             );
@@ -511,41 +514,57 @@ class _FunctionsViewState extends State<FunctionsView>
 }
 
 bool _online(RobotDevice device) => device.enabled && device.online;
-String _status(RobotDevice device) => !device.enabled
-    ? '已停用'
-    : device.online
-    ? '在线'
-    : '离线';
 String _deviceName(RobotDevice device) =>
     device.name.trim().isEmpty ? '未命名' : device.name.trim();
 
 class _Header extends StatelessWidget {
   const _Header({
-    required this.account,
+    required this.onSettingsTap,
     required this.searching,
-    required this.onAccountTap,
     required this.onSearch,
     required this.onRefresh,
     required this.onWatch,
   });
-
-  final String account;
-  final bool searching;
-  final VoidCallback onAccountTap, onSearch;
+  final VoidCallback onSettingsTap, onSearch;
   final VoidCallback? onRefresh, onWatch;
+  final bool searching;
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, box) {
-        final wide = box.maxWidth >= 550;
-        final tablet = box.maxWidth >= 960;
-        final padding = wide ? 18.0 : 6.0;
-        final right = Row(
-          mainAxisSize: MainAxisSize.min,
+    final compact = MediaQuery.sizeOf(context).width < 650;
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: Color(0xffeaf0ec),
+        border: Border(bottom: BorderSide(color: _line)),
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 24,
+          vertical: 6,
+        ),
+        child: Row(
           children: [
+            if (!compact) ...[
+              const Icon(Icons.pets_outlined, color: _accent, size: 22),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '机器人列表',
+                  style: TextStyle(
+                    color: _ink,
+                    fontWeight: FontWeight.w700,
+                    fontSize: compact ? 18 : 22,
+                  ),
+                ),
+              ),
+            ),
             IconButton(
               tooltip: searching ? '关闭搜索' : '搜索设备',
+              color: _accent,
               onPressed: onSearch,
               icon: Icon(
                 searching ? Icons.close_rounded : Icons.search_rounded,
@@ -553,104 +572,40 @@ class _Header extends StatelessWidget {
             ),
             IconButton(
               tooltip: '刷新设备',
+              color: _accent,
               onPressed: onRefresh,
-              icon: const Icon(Icons.refresh_rounded),
+              icon: const Icon(Icons.refresh),
             ),
-            if (wide)
-              Tooltip(
-                message: '擎云远控账号',
-                child: TextButton.icon(
-                  onPressed: onAccountTap,
-                  icon: const Icon(
-                    Icons.account_circle,
-                    color: Colors.white70,
-                    size: 18,
-                  ),
-                  label: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: tablet ? 140 : 72),
-                    child: Text(
-                      account.isEmpty ? '已登录' : account,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: tablet ? 15 : 12,
-                      ),
-                    ),
-                  ),
-                ),
-              )
-            else
+            if (compact) ...[
               IconButton(
-                tooltip: '擎云远控账号',
-                onPressed: onAccountTap,
-                icon: const Icon(Icons.account_circle),
+                tooltip: '监看',
+                color: _accent,
+                onPressed: onWatch,
+                icon: const Icon(Icons.grid_view_rounded),
               ),
+              IconButton(
+                tooltip: '设置',
+                icon: const Icon(Icons.settings_outlined),
+                color: _accent,
+                onPressed: onSettingsTap,
+              ),
+            ] else ...[
+              TextButton.icon(
+                onPressed: onWatch,
+                icon: const Icon(Icons.grid_view_rounded),
+                label: const Text('监看'),
+                style: TextButton.styleFrom(foregroundColor: _accent),
+              ),
+              TextButton.icon(
+                onPressed: onSettingsTap,
+                style: TextButton.styleFrom(foregroundColor: _accent),
+                icon: const Icon(Icons.settings_outlined),
+                label: const Text('设置'),
+              ),
+            ],
           ],
-        );
-        final title = FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            '机器人列表',
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.72),
-              fontSize: tablet ? 19 : 15,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        );
-        return SizedBox(
-          width: double.infinity,
-          height: tablet ? 62 : 50,
-          child: IconButtonTheme(
-            data: IconButtonThemeData(
-              style: IconButton.styleFrom(
-                visualDensity: wide
-                    ? VisualDensity.standard
-                    : VisualDensity.compact,
-                iconSize: tablet ? 23 : 20,
-                foregroundColor: Colors.white70,
-              ),
-            ),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                if (wide) title,
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: padding),
-                  child: Row(
-                    children: [
-                      TextButton.icon(
-                        onPressed: onWatch,
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 9),
-                          foregroundColor: const Color(0xffeaf3ff),
-                          backgroundColor: const Color(0xff1d314c),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                        icon: const Icon(Icons.grid_view_rounded, size: 17),
-                        label: const Text('监看', style: TextStyle(fontSize: 13)),
-                      ),
-                      if (wide)
-                        const Spacer()
-                      else
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: title,
-                          ),
-                        ),
-                      right,
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -658,212 +613,131 @@ class _Header extends StatelessWidget {
 class _DeviceCard extends StatelessWidget {
   const _DeviceCard({
     required this.device,
-    required this.width,
+    required this.displayName,
+    required this.remark,
+    required this.modelLabel,
     required this.onTap,
     required this.onSettingTap,
   });
-
   final RobotDevice device;
-  final double width;
+  final String displayName;
+  final String? remark;
+  final String modelLabel;
   final VoidCallback? onTap;
   final VoidCallback onSettingTap;
 
   @override
   Widget build(BuildContext context) {
-    final online = _online(device);
-    final statusColor = online ? const Color(0xff00f579) : Colors.grey;
-    final cardBorderColor = online
-        ? const Color(0xff00d86a).withValues(alpha: 0.72)
-        : Colors.white.withValues(alpha: 0.12);
-    final cardBackground = online
-        ? const Color(0xff0b2d1d).withValues(alpha: 0.94)
-        : const Color(0xff18211f).withValues(alpha: 0.94);
-    final scale = (width / 168).clamp(1.0, 1.48);
-    final radius = BorderRadius.circular(10 * scale);
-    final remark = device.remark.trim();
     return Material(
-      color: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: _line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      color: Colors.white,
       child: InkWell(
         key: ValueKey('control-${device.sn}'),
-        borderRadius: radius,
         onTap: onTap,
-        child: Ink(
-          width: width,
-          decoration: BoxDecoration(
-            color: cardBackground,
-            borderRadius: radius,
-            border: Border.all(color: cardBorderColor, width: online ? 1.2 : 1),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.18),
-                blurRadius: 14,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final compact = box.maxHeight < 184;
-              final inset = compact ? 4.0 : 10.0 * scale;
-              // 小屏或大字体时优先保留状态、名称和详情入口。
-              final font = MediaQuery.textScalerOf(context).scale(17 * scale);
-              final showSerial = box.maxHeight >= 78 + font * 2;
-              final showRemark = box.maxHeight >= 86 + font * 3;
-              return Padding(
-                padding: EdgeInsets.fromLTRB(
-                  12 * scale,
-                  inset,
-                  8 * scale,
-                  inset,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: statusColor.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(
-                                  color: statusColor.withValues(alpha: 0.32),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.circle,
-                                    color: statusColor,
-                                    size: 6 * scale,
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    _status(device),
-                                    style: TextStyle(
-                                      color: statusColor,
-                                      fontSize: 11 * scale,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          key: ValueKey('info-${device.sn}'),
-                          tooltip: '设备信息',
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          icon: Icon(Icons.more_horiz, size: 20 * scale),
-                          color: Colors.white.withValues(alpha: 0.72),
-                          onPressed: onSettingTap,
-                        ),
-                      ],
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    ),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                _deviceName(device),
-                                maxLines: compact ? 1 : 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 17 * scale,
-                                  height: 1.12,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                            if (showRemark && remark.isNotEmpty) ...[
-                              const SizedBox(height: 5),
-                              Text(
-                                remark,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.58),
-                                  fontSize: 11 * scale,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (showSerial) ...[
-                      Container(
-                        height: 1,
-                        margin: const EdgeInsets.only(right: 4, bottom: 8),
-                        color: Colors.white.withValues(alpha: 0.08),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.08),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.12),
-                                ),
-                              ),
-                              child: Text(
-                                'D1',
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.78),
-                                  fontSize: 10 * scale,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.4,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                device.sn,
-                                textAlign: TextAlign.right,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.5),
-                                  fontSize: 10 * scale,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final details = Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 8, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: _Presence(device: device)),
+                      IconButton(
+                        key: ValueKey('info-${device.sn}'),
+                        tooltip: '设备管理',
+                        onPressed: onSettingTap,
+                        icon: const Icon(Icons.tune_rounded),
+                        color: _accent,
                       ),
                     ],
+                  ),
+                  Text(
+                    displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _ink,
+                      fontSize: 21,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '$modelLabel  ·  ${device.sn}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: _muted, fontSize: 12),
+                  ),
+                  if (remark != null && remark!.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      remark!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: _muted, fontSize: 13),
+                    ),
                   ],
-                ),
+                ],
+              ),
+            );
+            if (box.maxHeight < 252 ||
+                box.maxHeight <
+                    MediaQuery.textScalerOf(context).scale(100) + 126) {
+              return Row(
+                children: [
+                  SizedBox(
+                    width: box.maxWidth * .36,
+                    height: double.infinity,
+                    child: const PatrolDogRender(),
+                  ),
+                  Expanded(child: SingleChildScrollView(child: details)),
+                ],
               );
-            },
-          ),
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Expanded(child: PatrolDogRender()),
+                details,
+              ],
+            );
+          },
         ),
       ),
+    );
+  }
+}
+
+class _Presence extends StatelessWidget {
+  const _Presence({required this.device});
+  final RobotDevice device;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color) = !device.enabled
+        ? ('已停用', const Color(0xff806030))
+        : device.online
+        ? ('在线', _accent)
+        : ('离线', _muted);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.circle, size: 7, color: color),
+        const SizedBox(width: 6),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(label, style: TextStyle(color: color, fontSize: 13)),
+          ),
+        ),
+      ],
     );
   }
 }

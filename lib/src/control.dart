@@ -7,13 +7,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'robot.dart';
-import 'official/control/full_screen_cross_lines.dart';
-import 'official/control/joystick.dart';
-import 'official/control/robot_action_sheet.dart';
-import 'official/control/robot_bottom_bar.dart';
-import 'official/control/robot_control_button.dart';
+import 'official/control/control_glass.dart';
+import 'official/control/control_workspace.dart';
+import 'official/control/floating_joystick.dart';
 import 'official/control/robot_gain_slider.dart';
-import 'official/control/robot_status_label.dart';
 
 part 'official/remote_view.dart';
 
@@ -70,7 +67,8 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   _OverlayPanel? _overlay;
   bool _stay = false, _hd = false;
   final _lights = <String>{};
-  double _micGain = 2, _speakerGain = 4;
+  final _gains = <String, double>{};
+  bool _motionStarted = false;
   final _phrases = [
     '请让一让，机器人正在通过',
     '前方施工，请绕行',
@@ -81,7 +79,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   ];
   int _revision = 0;
   bool _active = true, _focused = true, _visible = true;
-  bool _leaving = false, _working = false, _polling = false;
+  bool _leaving = false, _closing = false, _working = false, _polling = false;
   bool _speaking = false, _micOpening = false;
   Future<void>? _stopping;
   String? _notice, _lock;
@@ -197,9 +195,10 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       '摇杆控制中',
       Icons.gamepad_outlined,
       [
-        axis(_positions[0].dx),
-        axis(_positions[0].dy),
+        // 机身四轴依次是平移、前后、转向、保留。左杆负责前后和转向。
         axis(_positions[1].dx),
+        axis(_positions[0].dy),
+        axis(_positions[0].dx),
         0,
       ],
     );
@@ -286,6 +285,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
         if (idle) {
           await widget.robot.stop();
         } else {
+          _motionStarted = true;
           await widget.robot.move(axes);
         }
       } catch (e) {
@@ -334,7 +334,9 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
 
   Future<void> _release({bool brake = false}) {
     final talking = _pointer != null && _motion == null;
-    final moving = _motion != null;
+    final moving = _motion != null && _motionStarted;
+    final held = _pointer != null;
+    _motionStarted = false;
     _repeat?.cancel();
     _pointer = null;
     _motion = null;
@@ -343,13 +345,14 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     _positions[0] = _positions[1] = Offset.zero;
     _speaking = false;
     if (_stopping != null) return _stopping!;
+    if (mounted && held) setState(() {});
     if (!brake && !moving && !talking) return Future.value();
-    if (mounted) setState(() {});
     return _stopping =
         Future.wait([
               if (moving || brake) widget.robot.stop(),
               if (talking) widget.robot.mic(false),
             ])
+            .timeout(const Duration(seconds: 3))
             .then<void>((_) {
               if (brake) _message('已发送停止请求');
             })
@@ -364,9 +367,11 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   }
 
   Future<void> _emergency() async {
-    if (_leaving) return;
+    // 等待停车回执期间仍可急停。中断退出，保留当前会话供用户核对结果。
+    if (_closing) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
+      _leaving = false;
       _overlay = null;
       _lock = '正在请求急停，控制已锁定';
     });
@@ -387,11 +392,14 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     setState(() => _leaving = true);
     _watch.cancel();
     await _release();
+    if (!mounted || !_leaving || _closing) return;
+    setState(() => _closing = true);
     try {
-      await widget.robot.leave();
+      await widget.robot.leave().timeout(const Duration(seconds: 10));
     } catch (_) {
       if (mounted) {
         setState(() {
+          _closing = false;
           _lock = '控制释放未确认，请重试退出';
           _leaving = false;
         });
@@ -419,7 +427,14 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   }
 
   void _openOverlay(_OverlayPanel? next) {
-    if (next != null && (!_idle || !_ready || !_video)) return;
+    if (next != null) {
+      if (!_idle || !_foreground || _lock != null) return;
+      if (next != _OverlayPanel.status && !_ready) return;
+      if (next != _OverlayPanel.status &&
+          next != _OverlayPanel.camera &&
+          !_video)
+        return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _notice = null;
@@ -435,16 +450,6 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       if (!remove) {
         _phrases.insert(0, text);
         _text.clear();
-      }
-    });
-  }
-
-  void _gain(bool mic, double v) {
-    setState(() {
-      if (mic) {
-        _micGain = v;
-      } else {
-        _speakerGain = v;
       }
     });
   }
@@ -471,7 +476,10 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       await widget.robot.action(name, value);
       if (!mounted) return;
       if (_lock != null || _leaving) return;
-      if (name == 'speak') _text.clear();
+      if (name == 'speak' && _text.text.trim() == value) _text.clear();
+      if (name == 'micGain' || name == 'speakerGain') {
+        _gains[name] = double.parse(value);
+      }
       if (name == 'stay' || name == 'move') _stay = name == 'stay';
       for (final lamp in ['near', 'far', 'warn']) {
         if (name == '${lamp}On') _lights.add(lamp);
@@ -480,6 +488,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       _pane = _Pane.pad;
       _message('已发送$label请求');
     } catch (e) {
+      _gains.remove(name);
       if (!_exitIfExpired(e)) _message(_error(e));
     } finally {
       if (mounted) setState(() => _working = false);
@@ -497,8 +506,9 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       await _release(brake: true);
       if (!_foreground || _lock != null) return;
       await widget.robot.camera(camera);
+      if (!mounted || _lock != null || _leaving) return;
       _hd = camera == 'hd';
-      if (!mounted) return;
+      _overlay = null;
       _pane = _Pane.pad;
       _notice = null;
     } catch (e) {
@@ -521,8 +531,8 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     if (!_video) return '等待实时画面，运动已禁用';
     if (_pointer != null)
       return _motion?.$1 ?? (_speaking ? '对讲中，松开结束' : '正在开启麦克风');
-    if (_notice != null) return _notice!;
     if (!_movable) return '运动通道未就绪';
+    if (_notice != null) return _notice!;
     return widget.compact ? '按住方向键操作，松开停止' : '';
   }
 
@@ -613,7 +623,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
         const SizedBox(width: 8),
         FilledButton.icon(
           key: const Key('emergency'),
-          onPressed: _leaving ? null : _emergency,
+          onPressed: _closing ? null : _emergency,
           icon: const Icon(Icons.stop_circle_outlined, size: 22),
           label: const Text(
             '急停',

@@ -1,519 +1,506 @@
 part of '../control.dart';
 
-enum _OverlayPanel { lights, volume, speech }
+const _ink = ControlGlass.ink;
+const _teal = ControlWorkspace.accent;
+const _danger = Color(0xff933d42);
 
-/// 原版全屏布局。视频视图在同一会话内保持挂载，所有操作都经公开 SDK 发送。
+enum _OverlayPanel { camera, lights, volume, speech, status }
+
+/// 保持同一视频控件挂载，工具栏只展示公开 SDK 支持的操作。
 extension _RemoteView on _ControlPageState {
+  Widget _actions(List<Widget> items) =>
+      Row(mainAxisSize: MainAxisSize.min, children: items);
+
+  Widget _device(bool compact) {
+    final power = _status['power'] ?? widget.device.power;
+    final status = _lock != null
+        ? '已锁定'
+        : _movable
+        ? '控制中'
+        : '未就绪';
+    return ControlGlass(
+      child: _actions([
+        _Button(
+          icon: Icons.chevron_left,
+          tooltip: '结束控制',
+          onTap: _leaving ? null : _leave,
+        ),
+        if (!compact)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 110),
+            child: Tooltip(
+              message: widget.device.sn,
+              child: Text(
+                widget.device.name.isEmpty ? '机器狗' : widget.device.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: _ink,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        _Button(text: status, selected: _movable),
+        if (power is num)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Text(
+              '${power.toStringAsFixed(0)}%',
+              style: const TextStyle(color: _ink, fontWeight: FontWeight.w600),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Widget _posture() {
+    final enabled = _idle && _movable && _overlay == null;
+    return ControlGlass(
+      child: _actions([
+        _Button(
+          text: '站立',
+          icon: Icons.accessibility_new_outlined,
+          onTap: enabled ? () => _action('stand', '站立') : null,
+        ),
+        _Button(
+          key: const Key('movement-mode'),
+          text: _stay ? '原地' : '移动',
+          icon: Icons.sync_alt,
+          onTap: !enabled
+              ? null
+              : () => _stay ? _action('move', '移动模式') : _action('stay', '原地模式'),
+        ),
+      ]),
+    );
+  }
+
+  Widget _telemetry(String message, {bool warning = false}) => IgnorePointer(
+    child: ControlGlass(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        child: Text(
+          message,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: warning ? _danger : _ink,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _header(double width, double height) {
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final narrow = width < 690 * scale;
+    final compact = width < 495 * scale;
+    final temp = _status['temp'];
+    final details = _overlay == _OverlayPanel.status;
+    final message = _hint;
+    final warning = _lock != null || _fault != null;
+    final status = widget.robot.demo
+        ? '离线演示'
+        : _ready
+        ? '控制已连接'
+        : '等待连接';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: _device(compact),
+                ),
+              ),
+            ),
+            const SizedBox(width: 5),
+            if (!narrow) ...[_posture(), const SizedBox(width: 5)],
+            if (width >= 280)
+              ControlGlass(
+                child: _Button(
+                  icon: widget.robot.demo
+                      ? Icons.offline_bolt_outlined
+                      : _ready
+                      ? Icons.wifi
+                      : Icons.wifi_off,
+                  text: compact ? null : status,
+                  tooltip: '连接状态',
+                  selected: details,
+                  onTap: details
+                      ? () => _openOverlay(null)
+                      : _idle && _overlay == null && _lock == null
+                      ? () => _openOverlay(_OverlayPanel.status)
+                      : null,
+                ),
+              ),
+            const SizedBox(width: 5),
+            ControlGlass(
+              child: _Button(
+                key: const Key('official-emergency'),
+                icon: Icons.stop_circle_outlined,
+                text: '急停',
+                danger: true,
+                onTap: _closing ? null : _emergency,
+              ),
+            ),
+          ],
+        ),
+        if (height >= 108 && _overlay != _OverlayPanel.speech) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              if (narrow && !warning) ...[_posture(), const SizedBox(width: 5)],
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: _telemetry(
+                    message.isNotEmpty
+                        ? message
+                        : details
+                        ? '$status · ${_video ? '视频就绪' : '等待视频'} · ${_movable ? '机身就绪' : '机身未就绪'}'
+                        : '温度  ${temp is num && temp.isFinite ? temp.toStringAsFixed(2) : '--'} °C${compact && widget.robot.demo ? '  ·  离线演示' : ''}',
+                    warning: warning,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _holdToTalk(bool compact) => Builder(
+    builder: (ctx) {
+      final available =
+          _ready &&
+          _video &&
+          _overlay == null &&
+          (_idle || _pointer != null && _motion == null);
+      final label = _speaking
+          ? '松开结束'
+          : _micOpening
+          ? '正在准备'
+          : '按住说话';
+      void end(PointerEvent event) {
+        if (_motion == null && _pointer == event.pointer) unawaited(_release());
+      }
+
+      return Listener(
+        key: const Key('official-ptt'),
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (event) {
+          if (available && event.buttons == kPrimaryButton)
+            _hold(event.pointer, null);
+        },
+        onPointerMove: (event) {
+          final size = ctx.size;
+          if (size != null &&
+              !(Offset.zero & size).contains(event.localPosition))
+            end(event);
+        },
+        onPointerUp: end,
+        onPointerCancel: end,
+        child: Opacity(
+          opacity: available ? 1 : .52,
+          child: Semantics(
+            label: '对讲，按住说话，松开结束',
+            enabled: available,
+            excludeSemantics: true,
+            child: _Button(
+              icon: _speaking ? Icons.mic : Icons.mic_none,
+              text: compact ? null : label,
+              tooltip: label,
+              selected: true,
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  List<Widget> _lightControls(bool enabled) => [
+    for (final (name, label) in [
+      ('near', '近光灯'),
+      ('far', '远光灯'),
+      ('warn', '红蓝警灯'),
+    ])
+      _Button(
+        text: label,
+        selected: _lights.contains(name),
+        onTap: enabled
+            ? () => _action(
+                '$name${_lights.contains(name) ? 'Off' : 'On'}',
+                label,
+              )
+            : null,
+      ),
+    _Button(
+      text: '警灯模式',
+      onTap: enabled ? () => _action('warnMode', '警灯模式') : null,
+    ),
+  ];
+
+  Widget _toolbar(double width) {
+    final compact =
+        width < 510 * MediaQuery.textScalerOf(context).scale(14) / 14;
+    final enabled = _ready && _video && _idle;
+    final camera = _ready && _idle;
+    final controls = <Widget>[];
+    switch (_overlay) {
+      case _OverlayPanel.camera:
+        controls.addAll([
+          for (final (name, label) in [('auto', '自动'), ('hd', '高清优先')])
+            _Button(
+              text: label,
+              selected: _hd == (name == 'hd'),
+              onTap: camera ? () => _selectCamera(name) : null,
+            ),
+        ]);
+      case _OverlayPanel.lights:
+        controls.addAll(_lightControls(enabled));
+      case _OverlayPanel.volume:
+        final sliderWidth = (width * .33).clamp(176.0, 280.0);
+        for (final (name, label) in [
+          ('micGain', '麦克风'),
+          ('speakerGain', '扬声器'),
+        ]) {
+          controls.add(
+            SizedBox(
+              width: sliderWidth,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: RobotGainSlider(
+                  key: ValueKey(name),
+                  label: label,
+                  confirmed: _gains[name],
+                  onApply: enabled && _overlay == _OverlayPanel.volume
+                      ? (v) {
+                          if (_overlay == _OverlayPanel.volume) {
+                            _action(name, '$label增益', v.toStringAsFixed(1));
+                          }
+                        }
+                      : null,
+                ),
+              ),
+            ),
+          );
+        }
+      case _OverlayPanel.speech:
+      case _OverlayPanel.status:
+      case null:
+        controls.addAll([
+          _Button(
+            icon: Icons.videocam_outlined,
+            text: compact ? null : '摄像头',
+            tooltip: '切换镜头',
+            onTap: camera ? () => _openOverlay(_OverlayPanel.camera) : null,
+          ),
+          _Button(
+            icon: Icons.lightbulb_outline,
+            text: compact ? null : '灯光',
+            tooltip: '灯光',
+            onTap: enabled ? () => _openOverlay(_OverlayPanel.lights) : null,
+          ),
+          _Button(
+            icon: Icons.volume_up_outlined,
+            text: compact ? null : '音量',
+            tooltip: '音量',
+            onTap: enabled ? () => _openOverlay(_OverlayPanel.volume) : null,
+          ),
+          _Button(
+            icon: Icons.campaign_outlined,
+            text: compact ? null : '文字喊话',
+            tooltip: '文字喊话',
+            onTap: enabled ? () => _openOverlay(_OverlayPanel.speech) : null,
+          ),
+        ]);
+    }
+    return ControlGlass(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_overlay != null)
+              _Button(
+                icon: Icons.close_rounded,
+                tooltip: '收起工具',
+                onTap: () => _openOverlay(null),
+              ),
+            Flexible(
+              child: SingleChildScrollView(
+                key: ValueKey(_overlay),
+                scrollDirection: Axis.horizontal,
+                child: _actions(controls),
+              ),
+            ),
+            if (_overlay == null || width >= 510)
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: _holdToTalk(compact),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _workArea(double margin, Size size) {
+    final active = _movable && _overlay == null && (_idle || _hands.isNotEmpty);
+    final narrow =
+        size.width < 690 * MediaQuery.textScalerOf(context).scale(14) / 14;
+    final headerHeight = narrow ? 104.0 : 92.0;
+    final bottomInset = size.height < 305
+        ? 8.0
+        : (size.height * .055).clamp(20.0, 44.0);
+    return Column(
+      children: [
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final maxHeight = box.maxHeight - headerHeight;
+              if (maxHeight < 48 || size.width < 250) {
+                return Align(
+                  alignment: Alignment.bottomCenter,
+                  child: _telemetry('请扩大窗口后操作'),
+                );
+              }
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  for (final side in [0, 1])
+                    Align(
+                      alignment: side == 0
+                          ? Alignment.bottomLeft
+                          : Alignment.bottomRight,
+                      child: SizedBox(
+                        width: box.maxWidth * .35,
+                        height: math.min(maxHeight, box.maxHeight * .65),
+                        child: IgnorePointer(
+                          ignoring: !active,
+                          child: Opacity(
+                            opacity: active ? 1 : .44,
+                            child: FloatingJoystick(
+                              key: ValueKey(side),
+                              pointer: _hands[side],
+                              value: _positions[side],
+                              label: side == 0 ? '前进后退、左右转向' : '左右平移',
+                              horizontalOnly: side == 1,
+                              onChanged: (id, value, start) =>
+                                  _stickChange(side, id, value, start),
+                              onEnd: (id, cancelled) =>
+                                  _stickEnd(side, id, cancelled),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        if (size.height >= 190) ...[
+          const SizedBox(height: 8),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: margin),
+            child: _toolbar(size.width - margin * 2),
+          ),
+          SizedBox(height: bottomInset),
+        ],
+      ],
+    );
+  }
+
   Widget _officialView() => Scaffold(
     backgroundColor: Colors.black,
     body: Stack(
       fit: StackFit.expand,
       children: [
         RobotVideo(robot: widget.robot, sn: widget.device.sn, control: true),
-        const FullScreenCrossLines(),
         SafeArea(
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final small = box.maxWidth < 600;
-              final height = box.maxHeight;
-              final top = small ? 92.0 : 56.0;
-              final controls = height >= top + 156 && box.maxWidth >= 300;
-              return MediaQuery.withClampedTextScaling(
-                maxScaleFactor: 1.3,
-                child: Stack(
+          child: MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.3,
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final margin = box.maxWidth < 600 ? 6.0 : 14.0;
+                return Stack(
                   children: [
-                    if (controls) ...[
+                    if (_overlay == _OverlayPanel.speech)
                       Positioned(
-                        top: top,
-                        left: 10,
-                        right: 10,
-                        bottom: 56,
-                        child: _joysticksArea(),
-                      ),
-                      Positioned(top: top, left: 9, child: _telemetryBadge()),
-                      Positioned(
-                        top: top,
-                        right: 9,
-                        child: _iconChip(
-                          icon: Icons.campaign_outlined,
-                          label: '文字喊话',
-                          onTap: () => _openOverlay(_OverlayPanel.speech),
-                        ),
-                      ),
-                      Positioned(
+                        top: math.min(56, box.maxHeight),
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        child: _bottomBar(small),
-                      ),
-                    ],
-                    if (_overlay != null)
-                      Positioned(
-                        top: math.min(height, top),
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        child: _sheet(_overlay!),
-                      ),
-                    if (height >= top + 30 && _overlay == null)
-                      Positioned(
-                        left: small ? 50 : 135,
-                        right: small ? 50 : 135,
-                        top: top + 3,
-                        child: _banner(
-                          controls || _lock != null ? _hint : '请扩大窗口后操作',
-                        ),
-                      ),
+                        child: _speechWorkspace(),
+                      )
+                    else
+                      Positioned.fill(child: _workArea(margin, box.biggest)),
                     Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: _commandButtonsBar(small, height),
+                      top: 6,
+                      left: margin,
+                      right: margin,
+                      child: _header(box.maxWidth, box.maxHeight),
                     ),
                   ],
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
       ],
     ),
   );
 
-  Widget _banner(String message) {
-    if (message.isEmpty) return const SizedBox.shrink();
-    return IgnorePointer(
+  Widget _speechWorkspace() => Material(
+    color: ControlWorkspace.background,
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
       child: Center(
-        child: Container(
-          decoration: BoxDecoration(
-            color: _lock != null || _fault != null
-                ? RobotControlStyle.danger
-                : Colors.black87,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Text(
-            message,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white, fontSize: 12),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _iconChip({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    bool active = false,
-    bool always = false,
-  }) {
-    final enabled = always || (_ready && _idle && _video);
-    return Tooltip(
-      message: label,
-      child: Opacity(
-        opacity: enabled ? 1 : .45,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: enabled ? onTap : null,
-            borderRadius: BorderRadius.circular(RobotControlStyle.radius),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: active
-                    ? RobotControlStyle.surfaceActive
-                    : RobotControlStyle.surface,
-                borderRadius: BorderRadius.circular(RobotControlStyle.radius),
-                border: Border.all(
-                  color: active
-                      ? RobotControlStyle.accent.withValues(alpha: .48)
-                      : RobotControlStyle.border,
-                ),
-              ),
-              child: Icon(
-                icon,
-                size: 20,
-                color: active
-                    ? const Color(0xff8cb8ff)
-                    : RobotControlStyle.text,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _commandButtonsBar(bool small, double height) {
-    final enabled = _idle && _movable && _overlay == null;
-    final commands = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        RobotControlButton(
-          icon: Icons.volume_up_rounded,
-          label: '音量',
-          enabled: _ready && _idle && _video,
-          compact: small,
-          onTap: () => _openOverlay(_OverlayPanel.volume),
-        ),
-        const SizedBox(width: 8),
-        RobotControlButton(
-          icon: Icons.accessibility_new_outlined,
-          label: '站立',
-          compact: small,
-          enabled: enabled,
-          onTap: () => _action('stand', '站立'),
-        ),
-        if (!small) ...[const SizedBox(width: 8), _emergencyButton()],
-        const SizedBox(width: 8),
-        RobotControlButton(
-          icon: Icons.sync_alt_outlined,
-          label: _stay ? '原地' : '移动',
-          enabled: enabled,
-          compact: small,
-          key: const ValueKey('movement-mode'),
-          onTap: () =>
-              _stay ? _action('move', '移动模式') : _action('stay', '原地模式'),
-        ),
-      ],
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 880),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _iconChip(
-                icon: Icons.arrow_back_ios_new_rounded,
-                label: '退出控制',
-                onTap: _leave,
-                always: true,
-              ),
-              const SizedBox(width: 8),
-              _iconChip(
-                icon: Icons.lightbulb_outline,
-                label: '上装灯光',
-                active: _lights.isNotEmpty,
-                onTap: () => _openOverlay(_OverlayPanel.lights),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  [
-                    widget.device.name,
-                    if (widget.robot.demo) '离线演示',
-                  ].join(' · '),
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Colors.white,
-                    shadows: [Shadow(color: Colors.black, blurRadius: 5)],
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 6),
-              if (small) _emergencyButton() else commands,
-            ],
-          ),
-          if (small && height >= 92)
-            Align(
-              alignment: Alignment.centerRight,
-              child: FittedBox(fit: BoxFit.scaleDown, child: commands),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _emergencyButton() => RobotControlButton(
-    key: const ValueKey('official-emergency'),
-    icon: Icons.warning_amber_rounded,
-    label: '急停',
-    tone: RobotControlTone.danger,
-    onTap: _emergency,
-  );
-
-  Widget _telemetryBadge() {
-    final power = _status['power'] ?? widget.device.power;
-    final temp = _status['temp'];
-    final lines = [
-      power is num ? '电量 ${power.toStringAsFixed(0)}%' : '电量 --',
-      temp is num ? '温度 ${temp.toStringAsFixed(1)}℃' : '温度 --',
-    ];
-    return IgnorePointer(
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: Colors.black45,
-          borderRadius: BorderRadius.circular(4),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          child: Text(
-            lines.join('\n'),
-            style: const TextStyle(
-              fontSize: 11,
-              color: Colors.white,
-              height: 1.3,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _joysticksArea() => LayoutBuilder(
-    builder: (_, constraints) {
-      final w = constraints.maxWidth;
-      final h = constraints.maxHeight;
-      // 小窗口优先保留触控圆盘及顶部状态，隐藏摇杆文字。
-      final showLabel = h >= 136;
-      final size = math.min(
-        (w * (w >= h ? .16 : .27)).clamp(84.0, 180.0),
-        h - (showLabel ? 80 : 46),
-      );
-      final enabled =
-          _movable && _overlay == null && (_idle || _hands.isNotEmpty);
-      return Align(
-        alignment: Alignment.bottomCenter,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            for (final side in [0, 1])
-              IgnorePointer(
-                ignoring: !enabled,
-                child: Opacity(
-                  opacity: enabled ? 1 : .45,
-                  child: Joystick(
-                    label: side == 0 ? '移动' : '转向',
-                    size: size,
-                    showLabel: showLabel,
-                    value: _positions[side],
-                    onChanged: (p, v, start) => _stickChange(side, p, v, start),
-                    onEnd: (p, cancelled) => _stickEnd(side, p, cancelled),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      );
-    },
-  );
-
-  Widget _bottomBar(bool small) => RobotBottomBar(
-    status: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (!small) ...[
-          Flexible(
-            child: RobotStatusLabel(
-              label: _status['dog'] == true && _ready ? '在线' : '未就绪',
-              active: _status['dog'] == true && _ready,
-            ),
-          ),
-          const SizedBox(width: 12),
-        ],
-        Flexible(
-          child: RobotStatusLabel(
-            active: _ready && _video,
-            label: _lock != null
-                ? '已锁定'
-                : _ready && _video
-                ? '控制中'
-                : '等待连接',
-            icon: small ? null : Icons.sports_esports_rounded,
-          ),
-        ),
-      ],
-    ),
-    actions: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        RobotControlButton(
-          icon: Icons.tune_rounded,
-          label: _hd ? '高清' : '自动',
-          compact: small,
-          enabled: _ready && _idle,
-          onTap: () => _selectCamera(_hd ? 'auto' : 'hd'),
-        ),
-        const SizedBox(width: 10),
-        Builder(
-          builder: (ctx) => RobotControlButton(
-            key: const ValueKey('official-ptt'),
-            icon: _speaking ? Icons.mic_rounded : Icons.mic_off_rounded,
-            label: _speaking ? '松开结束' : '按住说话',
-            compact: small,
-            tone: _speaking
-                ? RobotControlTone.active
-                : RobotControlTone.neutral,
-            onTap: () {},
-            enabled:
-                _ready &&
-                _video &&
-                (_idle || _pointer != null && _motion == null),
-            onPointerDown: (event) {
-              if (event.buttons == kPrimaryButton) _hold(event.pointer, null);
-            },
-            onPointerMove: (event) {
-              final size = ctx.size;
-              if (_motion == null &&
-                  event.pointer == _pointer &&
-                  size != null &&
-                  !(Offset.zero & size).contains(event.localPosition)) {
-                unawaited(_release());
-              }
-            },
-            onPointerUp: (event) {
-              if (_motion == null && event.pointer == _pointer)
-                unawaited(_release());
-            },
-          ),
-        ),
-        const SizedBox(width: 10),
-        RobotControlButton(
-          icon: Icons.logout_rounded,
-          label: '结束',
-          compact: small,
-          tone: RobotControlTone.danger,
-          onTap: _leave,
-        ),
-      ],
-    ),
-  );
-
-  // 在当前路由内展示面板，保留顶部急停和返回入口。
-  Widget _sheet(_OverlayPanel panel) {
-    final (title, icon) = switch (panel) {
-      _OverlayPanel.lights => ('上装灯光', Icons.lightbulb_outline),
-      _OverlayPanel.volume => ('机器人音量', Icons.volume_up_rounded),
-      _OverlayPanel.speech => ('文字喊话', Icons.campaign_outlined),
-    };
-    final enabled = _idle && _ready && _video;
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: () => _openOverlay(null),
-            child: const ColoredBox(color: Colors.black38),
-          ),
-        ),
-        Align(
-          alignment: Alignment.bottomCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 900),
-            child: Material(
-              color: robotSheetBackground,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(20),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+              Row(
                 children: [
-                  Flexible(
-                    child: SingleChildScrollView(
-                      key: ValueKey(panel),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          RobotActionSheetHeader(
-                            icon: icon,
-                            title: title,
-                            onClose: () => _openOverlay(null),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                            child: IgnorePointer(
-                              ignoring: !enabled,
-                              child: Opacity(
-                                opacity: enabled ? 1 : .52,
-                                child: switch (panel) {
-                                  _OverlayPanel.lights => _lightPanel(),
-                                  _OverlayPanel.volume => _volumePanel(),
-                                  _OverlayPanel.speech => _speechPanel(),
-                                },
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                  IconButton(
+                    tooltip: '收起工具',
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    onPressed: () => _openOverlay(null),
+                  ),
+                  const Text(
+                    '文字喊话',
+                    style: TextStyle(
+                      color: _ink,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (_hint.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: _banner(_hint),
-                    ),
                 ],
               ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _lightPanel() => LayoutBuilder(
-    builder: (_, box) {
-      final columns = box.maxWidth >= 760 ? 4 : 2;
-      final width = (box.maxWidth - 8 * (columns - 1)) / columns;
-      return Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final (name, label, icon) in [
-            ('near', '近光灯', Icons.light_mode_rounded),
-            ('far', '远光灯', Icons.highlight_rounded),
-            ('warn', '红蓝警灯', Icons.local_police_rounded),
-          ])
-            SizedBox(
-              width: width,
-              child: SheetActionCard(
-                icon: icon,
-                active: _lights.contains(name),
-                label: '$label ${_lights.contains(name) ? '开' : '关'}',
-                onTap: () => _action(
-                  '$name${_lights.contains(name) ? 'Off' : 'On'}',
-                  label,
-                ),
+              if (_hint.isNotEmpty)
+                Text(_hint, style: const TextStyle(color: _teal)),
+              IgnorePointer(
+                ignoring: !_idle || !_ready || !_video,
+                child: _speechPanel(),
               ),
-            ),
-          SizedBox(
-            width: width,
-            child: SheetActionCard(
-              icon: Icons.autorenew_rounded,
-              label: '警灯模式',
-              onTap: () => _action('warnMode', '警灯模式'),
-            ),
-          ),
-        ],
-      );
-    },
-  );
-
-  Widget _volumePanel() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const RobotSheetSectionLabel('设备增益 · 松手后发送，初始位置为示例值'),
-      for (final mic in [true, false])
-        RobotGainSlider(
-          label: mic ? '麦克风' : '扬声器总音量',
-          value: mic ? _micGain : _speakerGain,
-          onChanged: (v) => _gain(mic, v),
-          onChangeEnd: (v) => _action(
-            mic ? 'micGain' : 'speakerGain',
-            mic ? '麦克风增益' : '扬声器增益',
-            v.toStringAsFixed(1),
+            ],
           ),
         ),
-    ],
+      ),
+    ),
   );
 
   Widget _speechPanel() => Column(
@@ -524,7 +511,7 @@ extension _RemoteView on _ControlPageState {
         maxLength: 100,
         textInputAction: TextInputAction.done,
         decoration: const InputDecoration(
-          hintText: '输入喊话内容',
+          hintText: '输入要播报的文字',
           isDense: true,
           border: OutlineInputBorder(),
         ),
@@ -556,7 +543,13 @@ extension _RemoteView on _ControlPageState {
           ),
         ],
       ),
-      const RobotSheetSectionLabel('本次会话快捷语 · 点击播报'),
+      const Padding(
+        padding: EdgeInsets.symmetric(vertical: 10),
+        child: Text(
+          '本次会话快捷语 · 点击播报',
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+      ),
       Wrap(
         spacing: 8,
         runSpacing: 6,
@@ -571,4 +564,84 @@ extension _RemoteView on _ControlPageState {
       ),
     ],
   );
+}
+
+class _Button extends StatelessWidget {
+  const _Button({
+    super.key,
+    this.text,
+    this.icon,
+    this.tooltip,
+    this.onTap,
+    this.selected = false,
+    this.danger = false,
+  });
+  final String? text, tooltip;
+
+  final IconData? icon;
+  final VoidCallback? onTap;
+  final bool selected, danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final background = danger
+        ? _danger
+        : selected
+        ? _teal
+        : Colors.transparent;
+    final foreground = danger || selected ? Colors.white : _ink;
+    Widget button = Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: tooltip ?? text,
+      selected: selected,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: Material(
+          color: background,
+          borderRadius: BorderRadius.circular(22),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(22),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 40, minWidth: 40),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: text == null ? 7 : 10,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (icon != null) Icon(icon, size: 17, color: foreground),
+                    if (text != null && icon != null) const SizedBox(width: 5),
+                    if (text != null)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: double.infinity),
+                        child: Text(
+                          text!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: foreground,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (onTap == null && !selected) {
+      button = Opacity(opacity: .52, child: button);
+    }
+    return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
+  }
 }
