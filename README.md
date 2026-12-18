@@ -25,8 +25,8 @@
 启动 Android 模拟器或连接一台已开启调试的手机。已下载源码的开发者可直接从工程根目录执行 `flutter doctor -v` 及后续步骤。
 
 ```sh
-git clone https://github.com/Qingyun-Robotics/qy-remote-app-d1-open.git
-cd qy-remote-app-d1-open
+git clone https://github.com/Qingyun-Robotics/qy-remote-client-open.git
+cd qy-remote-client-open
 flutter doctor -v
 flutter pub get --enforce-lockfile
 dart analyze --fatal-infos
