@@ -388,7 +388,7 @@ class _StationState extends State<_Station> with WidgetsBindingObserver {
     if (!mounted || confirmed != true || busy || hidden || epoch != visibilityEpoch) return;
     final current = device == null
         ? null
-        : devices.where((d) => d.sn == device.sn && d.enabled && d.online).firstOrNull;
+        : devices.where((d) => d.sn == device.sn && d.supportsControl && d.enabled && d.online).firstOrNull;
     if (device != null && current == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('设备当前不可用')));
       return;
@@ -588,7 +588,7 @@ class _DeviceCard extends StatelessWidget {
     );
     final button = FilledButton(
       key: ValueKey('control-${device.sn}'),
-      onPressed: online ? onOpen : null,
+      onPressed: online && device.supportsControl ? onOpen : null,
       style: FilledButton.styleFrom(
         minimumSize: const Size(64, 36),
         backgroundColor: _blue,
@@ -596,7 +596,7 @@ class _DeviceCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
-      child: const Text('控制'),
+      child: Text(device.supportsControl ? '控制' : '仅监看'),
     );
     return DecoratedBox(
       decoration: BoxDecoration(

@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 class _Robot extends RobotSdk {
   @override
   bool get demo => true;
+  @override
+  Future<String?> readPreferences(String key) async => null;
   final motions = <List<double>>[];
   final events = <String>[];
   bool video = true, dog = true, failStop = false, expired = false;
@@ -537,11 +539,56 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('切换链路必须确认并先停车，关闭工具后重新读取状态', (t) async {
+    final r = await _open(t, compact: false, size: landscape);
+    await t.tap(find.byTooltip('连接状态'));
+    await t.pumpAndSettle();
+    expect(find.text('当前网络　Wi-Fi'), findsOneWidget);
+    await t.tap(find.text('切换到蜂窝网络'));
+    await t.pumpAndSettle();
+    expect(r.events, isEmpty);
+    await t.tap(find.text('确认切换'));
+    await t.pumpAndSettle();
+    expect(r.events, ['stop']);
+    expect(find.text('当前网络　蜂窝网络'), findsOneWidget);
+    await t.tap(find.byTooltip('收起工具'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('连接状态'));
+    await t.pumpAndSettle();
+    expect(find.text('切换到 Wi-Fi'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('网络切换等待停车时可急停，忽略后到的结果', (t) async {
+    final r = await _open(t, compact: false, size: landscape);
+    r.stopping = Completer<void>();
+    await t.tap(find.byTooltip('连接状态'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('切换到蜂窝网络'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('确认切换'));
+    await t.pump();
+    await t.binding.handlePopRoute();
+    await t.pump();
+    expect(find.byTooltip('收起工具'), findsOneWidget);
+    await t.tap(emergency);
+    await t.pump();
+    r.stopping!.complete();
+    await t.pumpAndSettle();
+    expect(r.events, ['stop', 'emergency']);
+    expect(find.textContaining('已请求急停'), findsOneWidget);
+    expect(find.textContaining('已切换到'), findsNothing);
+    expect(left.hitTestable(), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('播报快捷语保留输入草稿，机身离线覆盖旧通知', (t) async {
     final r = await _open(t, compact: false, size: landscape);
     await t.tap(find.byTooltip('文字喊话'));
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), '未发布的草稿');
+    await t.ensureVisible(find.text('前方施工，请绕行'));
+    await t.pumpAndSettle();
     await t.tap(find.text('前方施工，请绕行'));
     await t.pumpAndSettle();
     expect(r.events.last, 'speak:前方施工，请绕行');

@@ -10,6 +10,11 @@ class _ChannelRobot extends RobotSdk {
   bool get demo => false;
 }
 
+class _NetworkRobot extends _ChannelRobot {
+  @override
+  bool get networkAdmin => true;
+}
+
 void main() {
   final messenger =
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
@@ -167,5 +172,107 @@ void main() {
     expect(calls[3].arguments, {'enabled': true});
     expect(calls[4].arguments, {'name': 'speak', 'value': '测试播报'});
     expect(calls[5].arguments, {'enabled': false});
+  });
+
+  test('普通构建不发送设备维护、升级或网络切换请求', () async {
+    await robot.login('user', 'sample');
+    const sn = 'D1TEST000000001';
+    for (final action in [
+      () => robot.updateDevice(sn, name: '巡检', confirmed: true),
+      () => robot.startOta(sn, '1', confirmed: true),
+      () => robot.switchNetwork(wifi: false, confirmed: true),
+      () => robot.provisionWifi(sn, write: true),
+    ]) {
+      await expectLater(
+        action(),
+        throwsA(
+          isA<RobotException>().having(
+            (e) => e.message,
+            'message',
+            contains('未启用'),
+          ),
+        ),
+      );
+    }
+    expect(methods(), ['login']);
+  });
+
+  test('灯态只采纳完整回读，失效或未知动作不下发', () async {
+    await robot.login('user', 'sample');
+    replies['lightStatus'] = {'near': true, 'warn': false};
+    await expectLater(robot.lightStatus(), throwsA(isA<RobotException>()));
+    await expectLater(
+      robot.setLight('unknown'),
+      throwsA(isA<RobotException>()),
+    );
+    replies['lightSet'] = {'near': false, 'far': false, 'warn': false};
+    final state = await robot.setLight('allOff');
+    expect(state.far || state.near || state.warn, isFalse);
+    expect(methods(), ['login', 'lightStatus', 'lightSet']);
+    expect(calls.last.arguments, {'name': 'allOff'});
+  });
+
+  test('仅打开网络维护项，确认后切换，配网不经过 Flutter 传输密码', () async {
+    robot = _NetworkRobot();
+    await robot.login('user', 'sample');
+    expect(calls.single.arguments['networkAdmin'], true);
+    expect(calls.single.arguments['deviceAdmin'], isNull);
+    replies['networkStatus'] = {
+      'network': 'wifi',
+      'ready': true,
+      'wifi': true,
+      'cellular': true,
+    };
+    expect((await robot.networkStatus()).label, 'Wi-Fi');
+    await expectLater(
+      robot.switchNetwork(wifi: false, confirmed: false),
+      throwsA(isA<RobotException>()),
+    );
+    replies['networkSwitch'] = {
+      'network': 'cellular',
+      'wifi': false,
+      'cellular': true,
+      'ready': true,
+    };
+    expect(
+      (await robot.switchNetwork(wifi: false, confirmed: true)).wifi,
+      isFalse,
+    );
+    replies['wifiCheck'] = PlatformException(code: 'SDK', message: '请允许附近设备权限');
+    const sn = 'D1TEST000000001';
+    await expectLater(
+      robot.provisionWifi(sn, write: false),
+      throwsA(
+        isA<RobotException>().having(
+          (e) => e.message,
+          'message',
+          contains('权限'),
+        ),
+      ),
+    );
+    expect(await robot.provisionWifi(sn, write: true), isNull);
+    expect(calls.last.arguments, {'sn': sn});
+    await robot.cancelProvisioning();
+    expect(methods(), [
+      'login',
+      'networkStatus',
+      'networkSwitch',
+      'wifiCheck',
+      'wifiProvision',
+      'wifiCancel',
+    ]);
+  });
+
+  test('离线灯光和网络不跨账号，急停后禁止继续操作', () async {
+    final sdk = RobotSdk();
+    await sdk.login('a', '');
+    expect((await sdk.setLight('nearOn')).near, isTrue);
+    await sdk.switchNetwork(wifi: false, confirmed: true);
+    await sdk.emergency();
+    await expectLater(sdk.setLight('nearOff'), throwsA(isA<RobotException>()));
+    await sdk.logout();
+    await sdk.login('b', '');
+    expect((await sdk.lightStatus()).near, isFalse);
+    expect((await sdk.networkStatus()).wifi, isTrue);
   });
 }

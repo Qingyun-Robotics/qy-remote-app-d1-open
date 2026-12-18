@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
@@ -6,6 +7,7 @@ import '../robot.dart';
 import 'control/control_workspace.dart';
 import 'monitor_wall.dart';
 import 'patrol_dog_render.dart';
+import 'provisioning.dart';
 
 part 'device_settings.dart';
 
@@ -15,7 +17,7 @@ const _muted = Color(0xff4f6666);
 const _line = Color(0xffcadaD5);
 const _accent = Color(0xff245c59);
 
-/// Android 机器人列表。长按卡片调整本次登录期间的顺序。
+/// Android 机器人列表。长按调整卡片顺序，按登录账号保存。
 class FunctionsView extends StatefulWidget {
   const FunctionsView({
     super.key,
@@ -41,6 +43,11 @@ class _FunctionsViewState extends State<FunctionsView>
 
   MaterialPageRoute<void>? _page;
   List<String> _order = [];
+  Map<String, String>? _aliases;
+  late final Future<void> _initialAliases;
+  DialogRoute<void>? _provisioning;
+  String? _provisioningSn;
+  Future<void> _orderWrite = Future.value();
   Future<void>? _refreshing;
   DialogRoute<bool>? _dialog;
   bool _failed = false, _watching = false, _searching = false;
@@ -52,6 +59,8 @@ class _FunctionsViewState extends State<FunctionsView>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadOrder());
+    _initialAliases = _loadAliases();
     _timer = Timer.periodic(const Duration(seconds: 5), (_) => _refresh());
     final state = WidgetsBinding.instance.lifecycleState;
     _hidden = state != null && state != AppLifecycleState.resumed;
@@ -74,13 +83,98 @@ class _FunctionsViewState extends State<FunctionsView>
       _hidden = hidden;
       _visibilityEpoch++;
       // 恢复前台后，用本次刷新确认的设备列表重新挂载监看。
-      if (_hidden && _watching) _devices = [];
+      if (_hidden && _watching && _page == null) _devices = [];
       if (_hidden && _searching) {
         _searching = false;
         _query = '';
       }
     });
     if (!_hidden) _refresh();
+  }
+
+  Future<void> _loadOrder() async {
+    try {
+      final raw = await widget.robot.readPreferences('order');
+      if (raw == null || !mounted || _order.isNotEmpty) return;
+      final values = jsonDecode(raw);
+      if (values is List) {
+        setState(() {
+          _order = values.whereType<String>().toSet().toList();
+          _devices = _ordered(_devices);
+        });
+      }
+    } catch (_) {
+      // 本地偏好不可用时，按服务返回的顺序展示。
+    }
+  }
+
+  Future<void> _loadAliases() async {
+    try {
+      final aliases = await widget.robot.readDeviceAliases();
+      if (!mounted || !_timer.isActive) return;
+      setState(() {
+        _aliases = aliases;
+        _devices = _ordered(_devices);
+      });
+    } catch (_) {
+      // 读取失败时展示原名，保存前重新读取以免覆盖其他设备的别名。
+    }
+  }
+
+  Future<void> _saveAlias(String sn, String value) async {
+    await _initialAliases;
+    if (!mounted || !_timer.isActive) return;
+    final previous = _aliases ?? await widget.robot.readDeviceAliases();
+    if (!mounted || !_timer.isActive) return;
+    if (!_devices.any((d) => d.sn == sn)) {
+      throw const RobotException('设备已不在当前账号列表');
+    }
+    final next = Map.of(previous);
+    final alias = value.trim();
+    if (alias.isEmpty) {
+      next.remove(sn);
+    } else {
+      next[sn] = alias;
+    }
+    await widget.robot.writeDeviceAliases(next);
+    if (!mounted || !_timer.isActive) return;
+    setState(() {
+      _aliases = next;
+      _devices = _ordered(_devices);
+    });
+  }
+
+  List<RobotDevice> _ordered(List<RobotDevice> devices) {
+    final bySn = {
+      for (final item in devices)
+        item.sn: item.withAlias(_aliases?[item.sn] ?? ''),
+    };
+    return [
+      for (final sn in _order)
+        if (bySn.remove(sn) case final device?) device,
+      ...bySn.values,
+    ];
+  }
+
+  Future<void> _provision(BuildContext pageContext, RobotDevice device) async {
+    if (_provisioning != null || _hidden || _busy) return;
+    _provisioningSn = device.sn;
+    try {
+      await showProvisioning(
+        pageContext,
+        widget.robot,
+        device,
+        onRoute: (route) => _provisioning = route,
+      );
+    } finally {
+      _provisioning = null;
+      _provisioningSn = null;
+    }
+  }
+
+  void _dismissProvisioning() {
+    final route = _provisioning;
+    if (route != null && route.isActive) route.navigator?.removeRoute(route);
   }
 
   void _refresh() {
@@ -94,13 +188,18 @@ class _FunctionsViewState extends State<FunctionsView>
     try {
       final next = await widget.robot.devices();
       if (!mounted || _busy || epoch != _visibilityEpoch) return;
-      final bySn = {for (final item in next) item.sn: item};
+      if (_provisioning != null &&
+          !next.any(
+            (d) =>
+                d.sn == _provisioningSn &&
+                d.enabled &&
+                d.supportsControl &&
+                d.capabilities['ble'] == true,
+          )) {
+        _dismissProvisioning();
+      }
       setState(() {
-        _devices = [
-          for (final sn in _order)
-            if (bySn.remove(sn) case final device?) device,
-          ...bySn.values,
-        ];
+        _devices = _ordered(next);
         if (_devices.isEmpty) _watching = false;
         _failed = false;
       });
@@ -110,6 +209,7 @@ class _FunctionsViewState extends State<FunctionsView>
         await _leave(expired: true);
       } else {
         // 失效时卸载监看，禁止沿用旧的在线状态进入控制。
+        _dismissProvisioning();
         setState(() {
           _devices = [];
           _watching = false;
@@ -140,10 +240,21 @@ class _FunctionsViewState extends State<FunctionsView>
       ];
       _order = _devices.map((d) => d.sn).toList();
     });
+    final saved = jsonEncode(_order);
+    _orderWrite = _orderWrite.then((_) async {
+      if (!mounted || !_timer.isActive) return;
+      try {
+        await widget.robot.writePreferences('order', saved);
+      } catch (_) {
+        if (mounted && _timer.isActive) _notify('本机未能保存排序');
+      }
+    });
   }
 
   Future<void> _leave({required bool expired}) async {
+    if (!_timer.isActive) return;
     _timer.cancel();
+    _dismissProvisioning();
     setState(() {
       _busy = true;
       _devices = [];
@@ -272,11 +383,23 @@ class _FunctionsViewState extends State<FunctionsView>
     );
   }
 
+  void _bind() {
+    _openPage((context) => _DeviceSettingsPage(owner: this, binding: true));
+  }
+
+  Future<void> _reloadAfterWrite() async {
+    await _refreshing;
+    if (!mounted || !_timer.isActive) return;
+    _refresh();
+    await _refreshing;
+  }
+
   void _showDeviceDialog(RobotDevice device) {
     _openPage(
       (context) => ValueListenableBuilder<List<RobotDevice>>(
         valueListenable: _latest,
         builder: (context, items, _) => _DeviceSettingsPage(
+          owner: this,
           device: items.where((item) => item.sn == device.sn).firstOrNull,
         ),
       ),
@@ -284,6 +407,10 @@ class _FunctionsViewState extends State<FunctionsView>
   }
 
   Future<void> _confirm({RobotDevice? device}) async {
+    if (device != null && !device.supportsControl) {
+      _notify('此设备仅支持查看和监看');
+      return;
+    }
     if (device != null && !_online(device)) return;
     final confirmed = await _showDialog(
       icon: device == null ? Icons.logout_rounded : Icons.gamepad_outlined,
@@ -299,7 +426,11 @@ class _FunctionsViewState extends State<FunctionsView>
     if (!mounted || !confirmed) return;
     final current = device == null
         ? null
-        : _devices.where((d) => d.sn == device.sn && _online(d)).firstOrNull;
+        : _devices
+              .where(
+                (d) => d.sn == device.sn && d.supportsControl && _online(d),
+              )
+              .firstOrNull;
     if (device != null && current == null) {
       _notify('设备当前不可用');
       return;
@@ -351,6 +482,7 @@ class _FunctionsViewState extends State<FunctionsView>
     final results = _devices
         .where(
           (device) => [
+            device.alias,
             device.name,
             device.sn,
             device.remark,
@@ -390,6 +522,7 @@ class _FunctionsViewState extends State<FunctionsView>
                   children: [
                     _Header(
                       onSettingsTap: _openSettings,
+                      onBind: widget.robot.deviceAdmin ? _bind : null,
                       onRefresh: _refreshing == null ? _refresh : null,
                       onSearch: () => setState(() {
                         _searching = !_searching;
@@ -415,7 +548,7 @@ class _FunctionsViewState extends State<FunctionsView>
                             isDense: true,
                             filled: true,
                             fillColor: Colors.white,
-                            hintText: '搜索名称、备注或 SN',
+                            hintText: '搜索别名、名称、备注或 SN',
                             hintStyle: const TextStyle(color: _muted),
                             border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12),
@@ -496,8 +629,8 @@ class _FunctionsViewState extends State<FunctionsView>
                       device: device,
                       displayName: _deviceName(device),
                       remark: remark.isEmpty ? null : remark,
-                      modelLabel: 'D1',
-                      onTap: _online(device)
+                      modelLabel: device.model,
+                      onTap: _online(device) && device.supportsControl
                           ? () => _confirm(device: device)
                           : null,
                       onSettingTap: () => _showDeviceDialog(device),
@@ -514,18 +647,19 @@ class _FunctionsViewState extends State<FunctionsView>
 }
 
 bool _online(RobotDevice device) => device.enabled && device.online;
-String _deviceName(RobotDevice device) =>
-    device.name.trim().isEmpty ? '未命名' : device.name.trim();
+String _deviceName(RobotDevice device) => device.displayName;
 
 class _Header extends StatelessWidget {
   const _Header({
     required this.onSettingsTap,
+    required this.onBind,
     required this.searching,
     required this.onSearch,
     required this.onRefresh,
     required this.onWatch,
   });
   final VoidCallback onSettingsTap, onSearch;
+  final VoidCallback? onBind;
   final VoidCallback? onRefresh, onWatch;
   final bool searching;
 
@@ -578,6 +712,12 @@ class _Header extends StatelessWidget {
             ),
             if (compact) ...[
               IconButton(
+                tooltip: '绑定设备',
+                color: _accent,
+                onPressed: onBind,
+                icon: const Icon(Icons.add_circle_outline),
+              ),
+              IconButton(
                 tooltip: '监看',
                 color: _accent,
                 onPressed: onWatch,
@@ -590,6 +730,12 @@ class _Header extends StatelessWidget {
                 onPressed: onSettingsTap,
               ),
             ] else ...[
+              TextButton.icon(
+                onPressed: onBind,
+                icon: const Icon(Icons.add_circle_outline),
+                label: const Text('绑定设备'),
+                style: TextButton.styleFrom(foregroundColor: _accent),
+              ),
               TextButton.icon(
                 onPressed: onWatch,
                 icon: const Icon(Icons.grid_view_rounded),

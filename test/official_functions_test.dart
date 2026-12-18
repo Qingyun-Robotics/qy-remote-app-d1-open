@@ -12,7 +12,7 @@ class _Robot extends RobotSdk {
   @override
   bool get demo => true;
   @override
-  Future<String> version() async => '1.0.0';
+  Future<String> version() async => '1.1.0';
   int requests = 0, stops = 0, exits = 0;
   Completer<List<RobotDevice>>? pending;
   Completer<void>? stopped;
@@ -131,7 +131,7 @@ void main() {
       expect(find.text('测试账号'), findsOneWidget);
       await t.ensureVisible(find.text('关于应用', skipOffstage: false));
       await _frame(t);
-      expect(find.text('SDK 版本　1.0.0'), findsOneWidget);
+      expect(find.text('SDK 版本　1.1.0'), findsOneWidget);
       await t.ensureVisible(find.text('退出登录', skipOffstage: false));
       await _frame(t);
       await _tap(t, find.text('退出登录'));

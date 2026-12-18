@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show LicenseEntryWithLineBreaks, LicenseRegistry;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'src/control.dart';
@@ -10,13 +12,27 @@ const compactUi = bool.fromEnvironment('QY_COMPACT_UI');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    const components = {
+      'Go.txt': ['Go'],
+      'Gorilla-WebSocket.txt': ['Gorilla WebSocket'],
+      'WebRTC.txt': ['WebRTC'],
+      'Apache-2.0.txt': ['LiveKit Android', 'Kotlin Coroutines Android'],
+    };
+    for (final entry in components.entries) {
+      yield LicenseEntryWithLineBreaks(
+        entry.value,
+        await rootBundle.loadString('docs/licenses/${entry.key}'),
+      );
+    }
+  });
   if (!compactUi) {
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
   final robot = RobotSdk();
   // 演示版也加载 AAR，通过本地版本查询确认 JNI 和 ABI 可用性。
   try {
-    if (await robot.version() != '1.0.0') throw const RobotException('版本不兼容');
+    if (await robot.version() != '1.1.0') throw const RobotException('版本不兼容');
   } catch (_) {
     runApp(
       const MaterialApp(

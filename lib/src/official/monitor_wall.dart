@@ -333,9 +333,7 @@ class _MonitorTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final online = device.enabled && device.online;
-    final name = device.name.trim().isEmpty || device.name == '未命名'
-        ? device.sn
-        : device.name;
+    final name = device.displayName;
     final status = !device.enabled
         ? '设备已停用'
         : !device.online

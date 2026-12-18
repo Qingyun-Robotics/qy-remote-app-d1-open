@@ -26,7 +26,7 @@ android {
 kotlin { jvmToolchain(17) }
 flutter { source = "../.." }
 dependencies {
-    implementation(files("libs/qyrobot-1.0.0.aar"))
+    implementation(files("libs/qyrobot-1.1.0.aar"))
     implementation("io.livekit:livekit-android:2.23.5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

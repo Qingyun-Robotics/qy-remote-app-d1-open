@@ -7,6 +7,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'robot.dart';
+import 'official/control/audio_panel.dart';
+import 'official/control/camera_panel.dart';
 import 'official/control/control_glass.dart';
 import 'official/control/control_workspace.dart';
 import 'official/control/floating_joystick.dart';
@@ -65,18 +67,11 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   final _positions = [Offset.zero, Offset.zero];
   Future<void> Function()? _sampleNow;
   _OverlayPanel? _overlay;
-  bool _stay = false, _hd = false;
-  final _lights = <String>{};
+  bool _stay = false, _panelBusy = false, _confirmNetwork = false;
+  RobotNetwork? _network;
+  RobotLights? _lamp;
   final _gains = <String, double>{};
   bool _motionStarted = false;
-  final _phrases = [
-    '请让一让，机器人正在通过',
-    '前方施工，请绕行',
-    '您已进入监控区域，请注意安全',
-    '请配合现场检查，谢谢',
-    '请保持安全距离',
-    '现场情况正常',
-  ];
   int _revision = 0;
   bool _active = true, _focused = true, _visible = true;
   bool _leaving = false, _closing = false, _working = false, _polling = false;
@@ -101,7 +96,11 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   bool get _video => _status['video'] == true;
   bool get _movable => _ready && _video && _status['dog'] == true;
   bool get _idle =>
-      _pointer == null && !_working && !_micOpening && _stopping == null;
+      _pointer == null &&
+      !_panelBusy &&
+      !_working &&
+      !_micOpening &&
+      _stopping == null;
 
   @override
   void initState() {
@@ -373,6 +372,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     setState(() {
       _leaving = false;
       _overlay = null;
+      _panelBusy = false;
       _lock = '正在请求急停，控制已锁定';
     });
     unawaited(_release());
@@ -427,6 +427,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
   }
 
   void _openOverlay(_OverlayPanel? next) {
+    if (_panelBusy || _working) return;
     if (next != null) {
       if (!_idle || !_foreground || _lock != null) return;
       if (next != _OverlayPanel.status && !_ready) return;
@@ -439,19 +440,87 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
     setState(() {
       _notice = null;
       _overlay = next;
+      _confirmNetwork = false;
+      _lamp = null;
+      _network = null;
     });
+    if (next == _OverlayPanel.lights) unawaited(_changeLights());
+    if (next == _OverlayPanel.status) unawaited(_readNetwork());
   }
 
-  void _changePhrase(String value, {bool remove = false}) {
-    final text = value.trim();
-    if (text.isEmpty || text.length > 100) return;
+  void _panelStatus(bool busy) {
+    if (mounted && _lock == null) setState(() => _panelBusy = busy);
+  }
+
+  void _panelError(RobotException e) {
+    if (!_exitIfExpired(e)) _message(e.message);
+  }
+
+  Future<void> _changeLights([String? name]) async {
+    if (!_ready || !_idle || !_video || _overlay != _OverlayPanel.lights)
+      return;
     setState(() {
-      _phrases.remove(text);
-      if (!remove) {
-        _phrases.insert(0, text);
-        _text.clear();
-      }
+      _working = true;
+      _notice = '正在核对灯态';
+      _lamp = null;
     });
+    try {
+      final state = name == null
+          ? await widget.robot.lightStatus()
+          : await widget.robot.setLight(name);
+      if (!mounted || !_foreground || _lock != null) return;
+      _lamp = state;
+      _notice = '已读取灯态';
+    } catch (e) {
+      if (!_exitIfExpired(e)) _message(_error(e));
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  void _changeNetwork() {
+    if (!_ready || !_idle || !_video || _overlay != _OverlayPanel.status)
+      return;
+    if (!widget.robot.networkAdmin) return;
+    final status = _network;
+    if (status == null || !status.ready || status.wifi && !status.cellular)
+      return;
+    if (!_confirmNetwork) {
+      setState(() => _confirmNetwork = true);
+      return;
+    }
+    unawaited(_readNetwork(wifi: !status.wifi));
+  }
+
+  Future<void> _readNetwork({bool? wifi}) async {
+    if (!_ready || !_idle || !_video || _overlay != _OverlayPanel.status)
+      return;
+    setState(() {
+      _working = true;
+      _confirmNetwork = false;
+      _notice = wifi == null ? '正在获取网络状态' : '正在停车并切换网络';
+      _network = null;
+    });
+    try {
+      if (wifi != null) {
+        await _release(brake: true);
+        if (!mounted || !_ready || !_video) return;
+      }
+      final state = wifi == null
+          ? await widget.robot.networkStatus()
+          : await widget.robot.switchNetwork(wifi: wifi, confirmed: true);
+      if (!mounted || !_foreground || _lock != null) return;
+      _network = state;
+      _notice = wifi == null ? null : '已切换到${state.label}';
+    } catch (e) {
+      if (!_exitIfExpired(e)) _message(_error(e));
+    } finally {
+      if (mounted)
+        setState(() {
+          if (_lock != null) _overlay = null;
+          _working = false;
+        });
+    }
   }
 
   void _show(_Pane pane) {
@@ -481,10 +550,6 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
         _gains[name] = double.parse(value);
       }
       if (name == 'stay' || name == 'move') _stay = name == 'stay';
-      for (final lamp in ['near', 'far', 'warn']) {
-        if (name == '${lamp}On') _lights.add(lamp);
-        if (name == '${lamp}Off') _lights.remove(lamp);
-      }
       _pane = _Pane.pad;
       _message('已发送$label请求');
     } catch (e) {
@@ -507,7 +572,6 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       if (!_foreground || _lock != null) return;
       await widget.robot.camera(camera);
       if (!mounted || _lock != null || _leaving) return;
-      _hd = camera == 'hd';
       _overlay = null;
       _pane = _Pane.pad;
       _notice = null;
@@ -517,7 +581,10 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
       _revision++;
       _statusAge.stop();
       if (mounted) {
-        setState(() => _working = false);
+        setState(() {
+          if (_lock != null) _overlay = null;
+          _working = false;
+        });
         unawaited(_poll());
       }
     }
@@ -601,7 +668,7 @@ class _ControlPageState extends State<ControlPage> with WidgetsBindingObserver {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
-                widget.device.name,
+                widget.device.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(

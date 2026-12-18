@@ -1,0 +1,367 @@
+part of 'robot.dart';
+
+/// 重置会使原激活码失效。保留原码时，持有人仍可使用它重新绑定。
+enum ActivationCodeAction { reset, reuse }
+
+class RobotRelease {
+  const RobotRelease({
+    required this.id,
+    required this.version,
+    required this.size,
+  });
+  final String id, version;
+  final int size;
+}
+
+class RobotOtaTask {
+  const RobotOtaTask({
+    required this.id,
+    required this.version,
+    required this.status,
+    required this.progress,
+    this.updatedAt,
+    this.lastReportedAt,
+  });
+  final String id, version, status;
+  final int progress;
+  final DateTime? updatedAt, lastReportedAt;
+
+  bool get finished => const {
+    'succeeded',
+    'failed',
+    'rolled_back',
+    'rollback_failed',
+    'cancelled',
+  }.contains(status);
+  bool get canCancel => const {
+    'queued',
+    'waiting_idle',
+    'downloading',
+    'verifying',
+  }.contains(status);
+
+  String get label =>
+      const {
+        'queued': '等待设备领取',
+        'waiting_idle': '等待设备空闲',
+        'downloading': '正在下载',
+        'verifying': '正在校验',
+        'installing': '正在安装',
+        'checking': '正在检查新版本',
+        'succeeded': '更新成功',
+        'failed': '更新失败',
+        'rolled_back': '已恢复原版本',
+        'rollback_failed': '恢复失败，请联系管理员',
+        'cancelled': '已取消',
+      }[status] ??
+      '等待设备回报';
+}
+
+class RobotOtaStatus {
+  const RobotOtaStatus({
+    required this.currentVersion,
+    required this.ready,
+    required this.releases,
+    required this.tasks,
+    this.lastSeenAt,
+  });
+  final String currentVersion;
+  final bool ready;
+  final DateTime? lastSeenAt;
+  final List<RobotRelease> releases;
+  final List<RobotOtaTask> tasks;
+  bool get hasActiveTask => tasks.any((task) => !task.finished);
+
+  factory RobotOtaStatus._from(Map data) {
+    try {
+      return RobotOtaStatus(
+        currentVersion: data['currentVersion'] as String,
+        ready: data['ready'] == true,
+        lastSeenAt: DateTime.tryParse(data['lastSeenAt'] as String? ?? ''),
+        releases: [
+          for (final item in data['releases'] as List)
+            RobotRelease(
+              id: item['id'] as String,
+              version: item['version'] as String,
+              size: item['size'] as int,
+            ),
+        ],
+        tasks: [
+          for (final item in data['tasks'] as List)
+            RobotOtaTask(
+              id: item['id'] as String,
+              version: item['version'] as String,
+              status: item['status'] as String,
+              progress: item['progress'] as int,
+              updatedAt: DateTime.tryParse(item['updatedAt'] as String? ?? ''),
+              lastReportedAt: DateTime.tryParse(
+                item['lastReportedAt'] as String? ?? '',
+              ),
+            ),
+        ],
+      );
+    } catch (_) {
+      throw const RobotException('升级状态不可用，请刷新');
+    }
+  }
+}
+
+// 每轮演示的升级历史跟随设备列表生命周期，不写入正式账号或设备。
+final _sampleUpdates = Expando<Map<String, _DemoUpdate>>();
+
+class _DemoUpdate {
+  static const target = RobotRelease(
+    id: 'demo-update',
+    version: '1.1.0',
+    size: 8388608,
+  );
+  final history = <RobotOtaTask>[];
+  String installed = '1.0.0';
+  DateTime? started;
+
+  RobotOtaStatus read(bool online) {
+    final now = DateTime.now();
+    if (started case final start?) {
+      final percent = (now.difference(start).inSeconds * 4).clamp(0, 100);
+      final phase = switch (percent) {
+        < 12 => 'queued',
+        < 60 => 'downloading',
+        < 76 => 'verifying',
+        < 92 => 'installing',
+        < 100 => 'checking',
+        _ => 'succeeded',
+      };
+      final task = RobotOtaTask(
+        id: start.microsecondsSinceEpoch.toString(),
+        version: target.version,
+        status: phase,
+        progress: percent,
+        updatedAt: now,
+        lastReportedAt: now,
+      );
+      if (history.isNotEmpty && !history.first.finished) history.removeAt(0);
+      history.insert(0, task);
+      if (task.finished) {
+        started = null;
+        installed = target.version;
+      }
+    }
+    return RobotOtaStatus(
+      currentVersion: installed,
+      ready: online,
+      lastSeenAt: online ? now : null,
+      releases: [if (installed != target.version) target],
+      tasks: List.unmodifiable(history),
+    );
+  }
+}
+
+extension DeviceTools on RobotSdk {
+  /// 仅在本机按账号保存显示偏好。列表中的设备仍由当前授权结果决定。
+  Future<Map<String, String>> readDeviceAliases() async {
+    final raw = await readPreferences('aliases');
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final values = jsonDecode(raw) as Map;
+      return Map<String, String>.from(values);
+    } catch (_) {
+      throw const RobotException('本机别名读取失败，请检查本地数据');
+    }
+  }
+
+  Future<void> writeDeviceAliases(Map<String, String> values) async {
+    final saved = <String, String>{};
+    for (final entry in values.entries) {
+      final alias = entry.value.trim();
+      if (alias.isEmpty) continue;
+      if (entry.key.trim().isEmpty ||
+          alias.length > 40 ||
+          RegExp(r'[\x00-\x1F\x7F]').hasMatch(alias)) {
+        throw const RobotException('别名最多 40 个字符，请勿输入换行或控制字符');
+      }
+      saved[entry.key] = alias;
+    }
+    await writePreferences('aliases', jsonEncode(saved));
+  }
+
+  void _requireDeviceAccess(String sn, {bool? confirmed}) {
+    if (!_loggedIn) throw const RobotException('请先登录', expired: true);
+    if (confirmed == false) throw const RobotException('请先确认操作');
+    if (!demo && !RegExp(r'^[A-Z0-9]{13,16}$').hasMatch(sn))
+      throw const RobotException('请检查设备序列号');
+  }
+
+  RobotDevice _sampleDevice(String sn) {
+    final item = _demoDevices
+        .where((d) => d.sn == sn && d.supportsControl)
+        .firstOrNull;
+    if (item == null) throw const RobotException('此设备没有维护权限');
+    return item;
+  }
+
+  _DemoUpdate _sampleUpdate(String sn) {
+    final states = _sampleUpdates[_demoDevices] ??= <String, _DemoUpdate>{};
+    return states.putIfAbsent(sn, _DemoUpdate.new);
+  }
+
+  /// 所有写操作都要求宿主在用户核对设备、目标及影响后传入 confirmed。
+  Future<void> bindDevice(
+    String sn, {
+    required String activationCode,
+    String remark = '',
+    required bool confirmed,
+  }) async {
+    sn = sn.trim().toUpperCase();
+    _requireDeviceAccess(sn, confirmed: confirmed);
+    remark = remark.trim();
+    if (remark.length > 255) throw const RobotException('备注最多 255 个字符');
+    if (demo) {
+      if (sn.isEmpty || _demoDevices.any((d) => d.sn == sn))
+        throw const RobotException('设备已绑定或序列号无效');
+      _demoDevices.insert(
+        0,
+        RobotDevice(
+          sn: sn,
+          name: '模拟设备',
+          remark: remark,
+          online: true,
+          dog: true,
+          power: 91,
+          capabilities: const {'control': true, 'ble': true, 'cameras': 1},
+        ),
+      );
+      return;
+    }
+    final code = activationCode.trim().toUpperCase();
+    if (code.length != 8) throw const RobotException('请输入 8 位激活码');
+    await _feature('deviceBind', {
+      'sn': sn,
+      'activationCode': code,
+      'remark': remark,
+      'confirmed': confirmed,
+    });
+  }
+
+  /// 省略某字段会保留原值。空备注用于清除，名称不能为空。
+  Future<void> updateDevice(
+    String sn, {
+    String? name,
+    String? remark,
+    required bool confirmed,
+  }) async {
+    _requireDeviceAccess(sn, confirmed: confirmed);
+    name = name?.trim();
+    remark = remark?.trim();
+    if (name == null && remark == null)
+      throw const RobotException('请选择需要更新的资料');
+    if (name != null && (name.isEmpty || name.length > 100))
+      throw const RobotException('设备名称应为 1 至 100 个字符');
+    if (remark != null && remark.length > 255)
+      throw const RobotException('备注最多 255 个字符');
+    if (demo) {
+      final d = _sampleDevice(sn);
+      _demoDevices[_demoDevices.indexOf(d)] = RobotDevice(
+        sn: sn,
+        name: name ?? d.name,
+        remark: remark ?? d.remark,
+        enabled: d.enabled,
+        online: d.online,
+        dog: d.dog,
+        power: d.power,
+        model: d.model,
+        capabilities: d.capabilities,
+      );
+      return;
+    }
+    await _feature('deviceUpdate', {
+      'sn': sn,
+      if (name != null) 'name': name,
+      if (remark != null) 'remark': remark,
+      'confirmed': confirmed,
+    });
+  }
+
+  Future<void> unbindDevice(
+    String sn, {
+    required String password,
+    required ActivationCodeAction activationCodeAction,
+    required bool confirmed,
+  }) async {
+    _requireDeviceAccess(sn, confirmed: confirmed);
+    if (demo) {
+      _demoDevices.remove(_sampleDevice(sn));
+      _sampleUpdates[_demoDevices]?.remove(sn);
+      return;
+    }
+    if (password.isEmpty || password.length > 64)
+      throw const RobotException('请检查当前账号密码');
+    await _feature('deviceUnbind', {
+      'sn': sn,
+      'password': password,
+      'activationCodeAction': activationCodeAction.name,
+      'confirmed': confirmed,
+    });
+  }
+
+  Future<RobotOtaStatus> otaStatus(String sn) async {
+    _requireDeviceAccess(sn);
+    if (demo) {
+      final d = _sampleDevice(sn);
+      return _sampleUpdate(sn).read(d.enabled && d.online);
+    }
+    final result = await _feature('deviceOtaStatus', {'sn': sn});
+    if (result is! Map) throw const RobotException('升级状态不可用，请刷新');
+    return RobotOtaStatus._from(result);
+  }
+
+  Future<void> startOta(
+    String sn,
+    String releaseId, {
+    required bool confirmed,
+  }) async {
+    _requireDeviceAccess(sn, confirmed: confirmed);
+    if (demo) {
+      final current = await otaStatus(sn);
+      if (!current.ready ||
+          current.hasActiveTask ||
+          !current.releases.any((r) => r.id == releaseId))
+        throw const RobotException('当前无法发起升级');
+      _sampleUpdate(sn).started = DateTime.now();
+      return;
+    }
+    await _feature('deviceOtaStart', {
+      'sn': sn,
+      'releaseId': releaseId,
+      'confirmed': confirmed,
+    });
+  }
+
+  /// 返回时表示取消申请已提交，最终状态以 otaStatus 的设备回报为准。
+  Future<void> cancelOta(
+    String sn,
+    String taskId, {
+    required bool confirmed,
+  }) async {
+    _requireDeviceAccess(sn, confirmed: confirmed);
+    if (demo) {
+      final state = _sampleUpdate(sn);
+      final task = (await otaStatus(sn)).tasks.firstOrNull;
+      if (task == null || task.id != taskId || !task.canCancel)
+        throw const RobotException('当前升级阶段不能取消');
+      state.started = null;
+      state.history[0] = RobotOtaTask(
+        id: task.id,
+        version: task.version,
+        status: 'cancelled',
+        progress: task.progress,
+        updatedAt: DateTime.now(),
+      );
+      return;
+    }
+    await _feature('deviceOtaCancel', {
+      'sn': sn,
+      'taskId': taskId,
+      'confirmed': confirmed,
+    });
+  }
+}

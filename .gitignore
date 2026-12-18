@@ -46,7 +46,7 @@ app.*.map.json
 
 # Only the reviewed SDK binary is distributed. Keep other artifacts and secrets local.
 *.aar
-!/android/app/libs/qyrobot-1.0.0.aar
+!/android/app/libs/qyrobot-1.1.0.aar
 *.apk
 *.aab
 *.so

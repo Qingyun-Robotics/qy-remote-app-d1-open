@@ -1,5 +1,11 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+part 'device_tools.dart';
+part 'audio_tools.dart';
+part 'camera_tools.dart';
+part 'board_tools.dart';
 
 /// SDK 的公开 Flutter 接口。页面只使用业务对象，无需保管会话凭证。
 class RobotException implements Exception {
@@ -14,16 +20,49 @@ class RobotDevice {
   const RobotDevice({
     required this.sn,
     required this.name,
+    this.alias = '',
     this.remark = '',
     this.enabled = true,
     this.online = false,
     this.dog = false,
     this.power,
+    this.model = 'D1',
+    this.capabilities = const {},
   });
-  final String sn, name, remark;
+  final String sn, name, remark, model;
+
+  /// 本机当前账号给该设备设置的显示名，始终与服务端的 name 分开。
+  final String alias;
+  String get displayName {
+    if (alias.trim().isNotEmpty) return alias.trim();
+    final original = name.trim();
+    return original.isEmpty || original == '未命名' ? sn : original;
+  }
+
+  RobotDevice withAlias(String value) => alias == value
+      ? this
+      : RobotDevice(
+          sn: sn,
+          name: name,
+          alias: value,
+          remark: remark,
+          enabled: enabled,
+          online: online,
+          dog: dog,
+          power: power,
+          model: model,
+          capabilities: capabilities,
+        );
+
+  final Map<String, dynamic> capabilities;
+  bool get supportsControl => model == 'D1' && capabilities['control'] != false;
   final bool enabled, online, dog;
   final double? power;
   factory RobotDevice._from(Map m) => RobotDevice(
+    model: m['model'] as String? ?? 'unknown',
+    capabilities: Map<String, dynamic>.unmodifiable(
+      Map<String, dynamic>.from(m['capabilities'] as Map? ?? const {}),
+    ),
     sn: m['sn'] as String,
     name: m['name'] as String,
     remark: m['remark'] as String? ?? '',
@@ -41,7 +80,16 @@ class RobotSdk {
   static bool get liveConfigured => _server.isNotEmpty;
   bool get demo => !liveConfigured;
 
+  /// 构建时限定维护入口。服务端仍须独立校验账号、设备和操作权限。
+  bool get deviceAdmin => demo || const bool.fromEnvironment('QY_DEVICE_ADMIN');
+  bool get networkAdmin =>
+      demo || const bool.fromEnvironment('QY_NETWORK_ADMIN');
+  bool get otaAdmin => demo || const bool.fromEnvironment('QY_OTA_ADMIN');
+
   bool _loggedIn = false, _locked = false;
+  List<RobotDevice> _demoDevices = [..._samples];
+  String _demoUser = '';
+  final _fallback = <String, String>{};
   static const _samples = [
     RobotDevice(
       sn: 'DEMO-D1-01',
@@ -50,6 +98,13 @@ class RobotSdk {
       online: true,
       dog: true,
       power: 86,
+      capabilities: {
+        'control': true,
+        'cameras': 4,
+        'temperature': 37.6,
+        'cpuTemperature': 45.3,
+        'ble': true,
+      },
     ),
     RobotDevice(
       sn: 'DEMO-D1-02',
@@ -58,6 +113,7 @@ class RobotSdk {
       online: true,
       dog: true,
       power: 64,
+      capabilities: {'control': true, 'cameras': 1, 'ble': true},
     ),
     RobotDevice(sn: 'DEMO-D1-03', name: '巡检三号', remark: '充电区'),
   ];
@@ -79,26 +135,80 @@ class RobotSdk {
     }
   }
 
+  Future<dynamic> _feature(String name, Map<String, Object> args) async {
+    if (!_loggedIn) throw const RobotException('请先登录', expired: true);
+    if (demo) throw const RobotException('演示数据不可用');
+    final permitted = switch (name) {
+      'deviceBind' || 'deviceUnbind' || 'deviceUpdate' => deviceAdmin,
+      'networkSwitch' || 'wifiProvision' || 'wifiCheck' => networkAdmin,
+      'deviceOtaStart' || 'deviceOtaCancel' => otaAdmin,
+      _ => true,
+    };
+    if (!permitted) throw const RobotException('当前应用未启用此维护功能');
+    return _call(name, args);
+  }
+
+  /// 仅用于界面偏好，按服务和登录账号隔离。请勿写入凭据或个人资料。
+  Future<String?> readPreferences(String key) async {
+    if (!_loggedIn) return null;
+    final args = {'key': key, if (demo) 'demo': _demoUser};
+    try {
+      return await _channel.invokeMethod<String>('readPreferences', args);
+    } on MissingPluginException {
+      return _fallback['$_demoUser/$key'];
+    } on PlatformException {
+      throw const RobotException('读取偏好失败');
+    }
+  }
+
+  Future<void> writePreferences(String key, String value) async {
+    if (!_loggedIn) throw const RobotException('请先登录', expired: true);
+    final args = {'key': key, 'value': value, if (demo) 'demo': _demoUser};
+    try {
+      await _channel.invokeMethod<void>('writePreferences', args);
+    } on MissingPluginException {
+      _fallback['$_demoUser/$key'] = value;
+    } on PlatformException {
+      throw const RobotException('保存偏好失败');
+    }
+  }
+
   Future<void> login(String account, String password) async {
     if (!demo) {
       await _call('login', {
         'endpoint': _server,
         'account': account.trim(),
         'password': password,
+        if (deviceAdmin) 'deviceAdmin': true,
+        if (networkAdmin) 'networkAdmin': true,
+        if (otaAdmin) 'otaAdmin': true,
       });
     }
+    if (demo) {
+      _resetDemoCamera();
+      _resetBoardDemo();
+      _locked = false;
+    }
+    _demoUser = demo ? account.trim() : '';
+    _demoDevices = [..._samples];
     _loggedIn = true;
   }
 
   Future<void> logout() async {
     _loggedIn = false;
+    if (demo) {
+      _resetDemoCamera();
+      _resetBoardDemo();
+    }
+    _demoUser = '';
+    _demoDevices = [..._samples];
     _locked = false;
     if (!demo) await _call('logout');
   }
 
   Future<List<RobotDevice>> devices() async {
     if (!_loggedIn) throw const RobotException('请先登录', expired: true);
-    if (demo) return _samples;
+    if (demo) return List.unmodifiable(_demoDevices);
     final items = await _call('devices') as List;
     return items
         .map((x) => RobotDevice._from(x as Map))
@@ -115,6 +225,8 @@ class RobotSdk {
       return {
         'ready': ready,
         'dog': ready,
+        'temp': 37.6,
+        'cameras': _demoCameraStatus,
         'video': ready,
         if (_locked) 'error': '模拟急停，请退出后重新进入',
       };
@@ -144,6 +256,10 @@ class RobotSdk {
   }
 
   Future<void> leave() async {
+    if (demo) {
+      _resetDemoCamera();
+      _resetBoardDemo();
+    }
     _locked = false;
     if (!demo) await _call('leave');
   }
@@ -153,7 +269,11 @@ class RobotSdk {
   }
 
   Future<void> camera(String mode) async {
-    if (demo) return;
+    if (demo) {
+      _checkBoard();
+      _demoSelectCamera(mode);
+      return;
+    }
     await _call('camera', {'mode': mode});
   }
 
@@ -175,7 +295,8 @@ class RobotVideo extends StatelessWidget {
   final bool control;
   @override
   Widget build(BuildContext context) {
-    if (robot.demo) return _SampleFeed(sn);
+    if (robot.demo)
+      return control ? DemoCameraInset(robot: robot, sn: sn) : _SampleFeed(sn);
     return AndroidView(
       key: ValueKey((sn, control)),
       viewType: 'com.qyrobot.sdk/video',

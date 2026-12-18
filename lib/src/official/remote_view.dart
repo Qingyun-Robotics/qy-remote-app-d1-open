@@ -31,7 +31,7 @@ extension _RemoteView on _ControlPageState {
             child: Tooltip(
               message: widget.device.sn,
               child: Text(
-                widget.device.name.isEmpty ? '机器狗' : widget.device.name,
+                widget.device.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -154,7 +154,7 @@ extension _RemoteView on _ControlPageState {
             ),
           ],
         ),
-        if (height >= 108 && _overlay != _OverlayPanel.speech) ...[
+        if (height >= 108 && !_showWorkspace) ...[
           const SizedBox(height: 4),
           Row(
             children: [
@@ -230,25 +230,27 @@ extension _RemoteView on _ControlPageState {
   );
 
   List<Widget> _lightControls(bool enabled) => [
-    for (final (name, label) in [
-      ('near', '近光灯'),
-      ('far', '远光灯'),
-      ('warn', '红蓝警灯'),
+    for (final (name, label, active) in [
+      ('near', '近光灯', _lamp?.near ?? false),
+      ('far', '远光灯', _lamp?.far ?? false),
+      ('warn', '红蓝警灯', _lamp?.warn ?? false),
     ])
       _Button(
         text: label,
-        selected: _lights.contains(name),
-        onTap: enabled
-            ? () => _action(
-                '$name${_lights.contains(name) ? 'Off' : 'On'}',
-                label,
-              )
+        selected: active,
+        onTap: enabled && _lamp != null
+            ? () => _changeLights('$name${active ? 'Off' : 'On'}')
             : null,
       ),
     _Button(
       text: '警灯模式',
-      onTap: enabled ? () => _action('warnMode', '警灯模式') : null,
+      onTap: enabled && _lamp != null ? () => _changeLights('warnMode') : null,
     ),
+    _Button(
+      text: '全部关闭',
+      onTap: enabled ? () => _changeLights('allOff') : null,
+    ),
+    _Button(text: '刷新灯态', onTap: enabled ? () => _changeLights() : null),
   ];
 
   Widget _toolbar(double width) {
@@ -258,15 +260,6 @@ extension _RemoteView on _ControlPageState {
     final camera = _ready && _idle;
     final controls = <Widget>[];
     switch (_overlay) {
-      case _OverlayPanel.camera:
-        controls.addAll([
-          for (final (name, label) in [('auto', '自动'), ('hd', '高清优先')])
-            _Button(
-              text: label,
-              selected: _hd == (name == 'hd'),
-              onTap: camera ? () => _selectCamera(name) : null,
-            ),
-        ]);
       case _OverlayPanel.lights:
         controls.addAll(_lightControls(enabled));
       case _OverlayPanel.volume:
@@ -296,6 +289,7 @@ extension _RemoteView on _ControlPageState {
             ),
           );
         }
+      case _OverlayPanel.camera:
       case _OverlayPanel.speech:
       case _OverlayPanel.status:
       case null:
@@ -437,13 +431,13 @@ extension _RemoteView on _ControlPageState {
                 final margin = box.maxWidth < 600 ? 6.0 : 14.0;
                 return Stack(
                   children: [
-                    if (_overlay == _OverlayPanel.speech)
+                    if (_showWorkspace)
                       Positioned(
                         top: math.min(56, box.maxHeight),
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        child: _speechWorkspace(),
+                        child: _workspace(),
                       )
                     else
                       Positioned.fill(child: _workArea(margin, box.biggest)),
@@ -463,107 +457,168 @@ extension _RemoteView on _ControlPageState {
     ),
   );
 
-  Widget _speechWorkspace() => Material(
-    color: ControlWorkspace.background,
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 880),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: '收起工具',
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    onPressed: () => _openOverlay(null),
-                  ),
-                  const Text(
-                    '文字喊话',
-                    style: TextStyle(
-                      color: _ink,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              if (_hint.isNotEmpty)
-                Text(_hint, style: const TextStyle(color: _teal)),
-              IgnorePointer(
-                ignoring: !_idle || !_ready || !_video,
-                child: _speechPanel(),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
+  bool get _showWorkspace =>
+      _overlay == _OverlayPanel.camera ||
+      _overlay == _OverlayPanel.speech ||
+      _overlay == _OverlayPanel.status;
 
-  Widget _speechPanel() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      TextField(
-        controller: _text,
-        maxLength: 100,
-        textInputAction: TextInputAction.done,
-        decoration: const InputDecoration(
-          hintText: '输入要播报的文字',
-          isDense: true,
-          border: OutlineInputBorder(),
+  Widget _networkPanel() {
+    final link = _network;
+    final latency = _status['latencyMs'];
+    final enabled = _ready && _video && _idle;
+    final canChange =
+        widget.robot.networkAdmin &&
+        enabled &&
+        link != null &&
+        link.ready &&
+        (!link.wifi || link.cellular);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${_video ? "视频就绪" : "等待视频"}  ·  ${_movable ? "机身就绪" : "机身未就绪"}',
+          style: const TextStyle(color: _teal),
         ),
-      ),
-      Wrap(
-        alignment: WrapAlignment.end,
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          TextButton(
-            onPressed: () => _changePhrase(_text.text),
-            child: const Text('存为快捷语'),
-          ),
-          TextButton(
-            onPressed: () => _action('stopSpeak', '停止播报'),
-            child: const Text('停止播报'),
-          ),
-          FilledButton.icon(
-            icon: const Icon(Icons.send_rounded, size: 16),
-            label: const Text('发送'),
-            onPressed: () {
-              final value = _text.text.trim();
-              if (value.isEmpty || value.length > 100) {
-                _message('请输入 1 到 100 个字符');
-                return;
-              }
-              _action('speak', '文字喊话', value);
-            },
-          ),
-        ],
-      ),
-      const Padding(
-        padding: EdgeInsets.symmetric(vertical: 10),
-        child: Text(
-          '本次会话快捷语 · 点击播报',
-          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        const SizedBox(height: 8),
+        Text(
+          '控制网关往返　${_ready && latency is num && latency.isFinite && latency >= 0 ? "${latency.round()} ms" : "未知"}',
         ),
-      ),
-      Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        children: [
-          for (final phrase in _phrases)
-            InputChip(
-              label: Text(phrase, maxLines: 1, overflow: TextOverflow.ellipsis),
-              onPressed: () => _action('speak', '文字喊话', phrase),
-              onDeleted: () => _changePhrase(phrase, remove: true),
+        const SizedBox(height: 16),
+        Text(
+          '当前网络　${link?.label ?? "未知"}',
+          style: const TextStyle(
+            fontSize: 20,
+            color: _ink,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (link != null)
+          Text(
+            'Wi-Fi ${link.wifi ? "已开启" : "已关闭"}　·　蜂窝网络${link.cellular ? "就绪" : "未就绪"}',
+          ),
+        const SizedBox(height: 12),
+        if (_confirmNetwork)
+          const Text(
+            '切换前将请求停车。视频和控制可能中断，请确认设备已停稳、周围安全，并有人能在现场接管。',
+            style: TextStyle(color: Colors.amber),
+          ),
+        if (!widget.robot.networkAdmin)
+          const Text("当前应用仅可查看网络状态。")
+        else if (link != null && !canChange)
+          const Text('请确认设备支持切换，且控制、视频和备用网络均已就绪。'),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            _Button(
+              text: _confirmNetwork ? '取消并刷新' : '刷新网络',
+              onTap: enabled ? () => _readNetwork() : null,
             ),
-        ],
+            if (link != null)
+              _Button(
+                text: _confirmNetwork
+                    ? '确认切换'
+                    : link.wifi
+                    ? '切换到蜂窝网络'
+                    : '切换到 Wi-Fi',
+                selected: _confirmNetwork,
+                onTap: canChange ? _changeNetwork : null,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _workspace() {
+    final camera = _overlay == _OverlayPanel.camera;
+    final speech = _overlay == _OverlayPanel.speech;
+    final panel = camera
+        ? CameraPanel(
+            robot: widget.robot,
+            cameras: _status['cameras'] as Map?,
+            onSelect: _selectCamera,
+            enabled: _ready && !_working,
+            onError: _panelError,
+            onBusy: _panelStatus,
+          )
+        : speech
+        ? AudioPanel(
+            robot: widget.robot,
+            sn: widget.device.sn,
+            enabled: _ready && _video,
+            onError: _panelError,
+            onBusy: _panelStatus,
+          )
+        : _networkPanel();
+    return Material(
+      color: ControlWorkspace.background,
+      child: LayoutBuilder(
+        builder: (context, size) => Column(
+          children: [
+            if (size.maxHeight >= 46)
+              SizedBox(
+                height: 44,
+                child: Row(
+                  children: [
+                    IconButton(
+                      tooltip: '收起工具',
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      onPressed: _panelBusy || _working
+                          ? null
+                          : () => _openOverlay(null),
+                    ),
+                    Flexible(
+                      flex: 2,
+                      child: Text(
+                        camera
+                            ? '镜头与画质'
+                            : speech
+                            ? '文字喊话'
+                            : '连接状态',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _ink,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    if (_hint.isNotEmpty)
+                      Flexible(
+                        flex: 4,
+                        child: Text(
+                          _hint,
+                          style: const TextStyle(color: _teal),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: camera
+                  ? panel
+                  : SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(18, 6, 18, 20),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 880),
+                          child: SizedBox(width: double.infinity, child: panel),
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ),
       ),
-    ],
-  );
+    );
+  }
 }
 
 class _Button extends StatelessWidget {
